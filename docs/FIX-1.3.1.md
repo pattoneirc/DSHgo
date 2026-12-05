@@ -170,14 +170,39 @@ V1.2/V1.3 已在 `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100
 > 上面的组件是用 curl 直接下载 Google 的官方 zip 再解压到 SDK 目录的，所以目录里没有
 > `source.properties`；只影响 `sdkmanager --list`，不影响 aapt2 / apksigner 使用。
 
-### 完整源码构建还差一样东西
+### 完整源码构建
 
-`phone-app/build.bat` 的 `[2/6]` 需要 `libtailscale.aar`。官方只发布 APK，没有预编译 AAR，
-要自己编：`tailscale-android` 的 `Makefile`（`gomobile bind -target android -androidapi 26
--o android/libs/libtailscale.aar ./libtailscale`），需要 Go + gomobile + Android NDK
-（约 1 GB）。本次没有做，因为只改 JS 的话用不上。
+`phone-app/build.bat` 的 `[2/6]` 需要 `libtailscale.aar`，官方只发 APK、没有预编译 AAR，
+所以要自己用 gomobile 编。完整配方（本次实测跑通）：
 
-### 只改 JS 时的重打包路线（本次采用）
+```bat
+git clone --depth 1 https://github.com/tailscale/tailscale-android.git
+cd tailscale-android
+git fetch --depth 1 origin tag 1.106.3-tcd47bbd27-gec244c7a1
+git checkout FETCH_HEAD
+gomobile bind -target android/arm64,android/arm -androidapi 26 ^
+  -tags "not_tailscale_go ts_omit_cachenetmap" ^
+  -o ..\libtailscale.aar ./libtailscale
+```
+
+需要 `GOROOT`(Go 1.27.4)、`GOPATH`、`GOPROXY=https://goproxy.cn,direct`、`ANDROID_HOME`、
+`ANDROID_NDK_HOME=sdk\ndk\23.1.7779620`，以及 `golang.org/x/mobile/cmd/gomobile` + `gobind`。
+
+踩到的四个坑，复现时直接绕开：
+
+1. **`main` 分支编不过**：`libtailscale/backend.go` 的 `wgengine.Config` 里 `ExtraRootCAs`
+   写了两遍（399、406 行）。用发布 tag 就没这个问题。
+2. **AAR 版本必须和 App 的 Java 代码对得上**：`1.106.3` 的 `Libtailscale` 只有
+   `onAndroidNetworkChanged(String,long,String,String)`，没有 DSHgo v1.3 调用的
+   `onDNSConfigChanged(String)`，`AppContext.getPlatformDNSConfig` 也没了 —— 直接编会报
+   「找不到符号」和「方法不会覆盖超类型」。DSHgo v1.3（10-30 发布）对应的是 **`1.104.4`**
+   （10-28），用它编出来的 AAR 才能通过 javac。
+3. **`%LOCALAPPDATA%\go-build` 和 `%LOCALAPPDATA%\Temp` 写入被拒**（本机环境）：
+   把 `GOCACHE`、`GOTMPDIR`、`TMP`、`TEMP` 全部指到工具链目录下即可。
+4. **中文路径让 `aapt2` 打不开 `res` 目录**：用 `subst X: D:\软件开发\DSHgo` 后在 `X:\phone-app`
+   里跑 `build.bat`。这是 aapt2 的 ANSI 路径处理问题，不是项目 bug。
+
+### 只改 JS 时的重打包路线（更轻，本次采用）
 
 App 是在运行时用 `getResources().openRawResource(R.raw.mobile_ui)` 读取并注入
 `mobile_ui.js` 的（`MainActivity.injectAdaptation`），所以只替换 APK 里的这一个条目就够：
