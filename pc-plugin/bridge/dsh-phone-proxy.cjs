@@ -547,6 +547,7 @@ function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader, retried
   const r = http.request({ host: '127.0.0.1', port, method: req.method, path: pathOverride || req.url, headers });
   let peer = null;
   let settled = false;
+  let retrying = false;
   const close = () => {
     settled = true;
     r.destroy();
@@ -561,6 +562,7 @@ function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader, retried
   const rediscover = () => {
     if (settled) return;
     settled = true;
+    retrying = true;
     r.destroy();
     discoverAppPort().then((target) => {
       if (socket.destroyed) return;
@@ -607,6 +609,9 @@ function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader, retried
     res.pipe(socket);
   });
   r.on('error', (e) => {
+    // A destroy() issued by rediscover() surfaces here as an error event; it
+    // must not take down the socket the retry is about to reuse.
+    if (retrying) return;
     if (!settled && !retried && !pathOverride && !hostHeader
         && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET')) return rediscover();
     close();
