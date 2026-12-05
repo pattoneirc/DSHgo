@@ -27,9 +27,21 @@ function bridge() {
 }
 
 async function listen(t, server) {
+  // Upgraded (WebSocket) sockets leave the server's own connection tracking,
+  // so closeAllConnections() alone would leave server.close() waiting forever.
+  const sockets = new Set();
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.closeAllConnections?.(); server.close(); });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+    server.closeAllConnections?.();
+    server.close();
+  });
   return server.address().port;
 }
 
@@ -88,7 +100,7 @@ test('gzip sends incremental data and preserves JSON content', { timeout: 4000 }
 });
 
 test('compressed HTML installs transport before DSH boot and is never cached', async t => {
-  const html = '<!doctype html><html><head><meta charset="utf-8"><script src="/boot.js"></script></head><body>测试页面</body></html>';
+  const html = '<!doctype html><html><head><meta charset="utf-8"><script src="/boot.js"></script></head><body>娴嬭瘯椤甸潰</body></html>';
   const target = await listen(t, http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', etag: 'old-tag', 'cache-control': 'max-age=3600' });
     res.end(zlib.gzipSync(html));
@@ -246,4 +258,77 @@ test('reinstall replaces plugin files without nesting directories', {
     fs.readFileSync(path.join(__dirname, 'lib/index.js'), 'utf8'));
   assert.equal(fs.existsSync(path.join(destination, 'lib/lib')), false);
   assert.equal(fs.existsSync(path.join(destination, 'bridge/bridge')), false);
+});
+
+test('a stale app port is re-discovered instead of failing every later upgrade', { timeout: 4000 }, async (t) => {
+  const targetServer = http.createServer();
+  targetServer.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
+  const target = await listen(t, targetServer);
+  // Another web root the process happens to host: it answers the upgrade with a
+  // plain 401, which is what the phone reports as ERR_WS_UPGRADE.
+  const wrongServer = http.createServer();
+  wrongServer.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
+  });
+  const wrong = await listen(t, wrongServer);
+  const b = bridge();
+  vm.runInContext('discoverAppPort = async () => ' + target, b);
+  const proxyServer = http.createServer();
+  proxyServer.on('upgrade', (req, socket, head) => b.proxyUpgrade(req, socket, head, wrong));
+  const proxy = await listen(t, proxyServer);
+  const client = net.connect(proxy, '127.0.0.1');
+  t.after(() => client.destroy());
+  client.on('error', () => {});
+  client.write('GET /api/remote.mux HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  const [chunk] = await once(client, 'data');
+  assert.match(chunk.toString(), /^HTTP\/1\.1 101/);
+});
+
+test('an upgrade against a refused port re-discovers and connects', { timeout: 4000 }, async (t) => {
+  const targetServer = http.createServer();
+  targetServer.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
+  const target = await listen(t, targetServer);
+  // A port nothing listens on any more: the app restarted and picked a new one.
+  const gone = http.createServer();
+  gone.listen(0, '127.0.0.1');
+  await once(gone, 'listening');
+  const stale = gone.address().port;
+  await new Promise((resolve) => gone.close(resolve));
+  const b = bridge();
+  vm.runInContext('discoverAppPort = async () => ' + target, b);
+  const proxyServer = http.createServer();
+  proxyServer.on('upgrade', (req, socket, head) => b.proxyUpgrade(req, socket, head, stale));
+  const proxy = await listen(t, proxyServer);
+  const client = net.connect(proxy, '127.0.0.1');
+  t.after(() => client.destroy());
+  client.on('error', () => {});
+  client.write('GET /api/remote.mux HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  const [chunk] = await once(client, 'data');
+  assert.match(chunk.toString(), /^HTTP\/1\.1 101/);
+});
+
+test('an unresolvable upgrade closes the socket instead of looping', { timeout: 4000 }, async (t) => {
+  const wrongServer = http.createServer();
+  wrongServer.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
+  });
+  const wrong = await listen(t, wrongServer);
+  const b = bridge();
+  b.counter = { scans: 0 };
+  vm.runInContext('discoverAppPort = async () => { counter.scans++; return ' + wrong + '; }', b);
+  const proxyServer = http.createServer();
+  proxyServer.on('upgrade', (req, socket, head) => b.proxyUpgrade(req, socket, head, wrong));
+  const proxy = await listen(t, proxyServer);
+  const client = net.connect(proxy, '127.0.0.1');
+  t.after(() => client.destroy());
+  client.on('error', () => {});
+  client.write('GET /api/remote.mux HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  await once(client, 'close');
+  assert.equal(b.counter.scans, 1, 'one re-discovery, never a retry loop');
 });

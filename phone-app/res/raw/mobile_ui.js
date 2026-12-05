@@ -342,11 +342,14 @@
     dispatchingRecovery = true;
     try {
       recoveryDispatched=true;
-      if (button && !button.disabled) {
+      if (button && !button.disabled && !streamBusy()) {
         button.click(); // Calls DSH's connection.reconnect(), never a business action.
       } else {
-        // DSH's Connection service subscribes to browser network events. Re-arm
-        // the existing generation without reloading or resending any message.
+        // Never cancel a live mux: DSH answers the shell's reconnect by closing
+        // that socket (code 4000) and opening another one, which is the loop in
+        // issue #13. DSH's Connection service subscribes to browser network
+        // events, so re-arm the existing generation instead - no reload, no
+        // resend, and the open stream is left alone.
         dispatchEvent(new Event('offline'));
         dispatchEvent(new Event('online'));
       }
@@ -400,6 +403,16 @@
   // and never their payloads.
   const NativeWebSocket = window.WebSocket;
   let latestSocket;
+  // DSH closes the mux itself with code 4000 ("reconnect requested") right
+  // before every scheduled retry, and 1000/1001/1005 are orderly shutdowns.
+  // None of them proves the link is down: treating them as an outage made the
+  // shell click "reconnect" again, which closed the fresh mux in turn (#13).
+  const orderlyClose = code => code === 4000 || code === 1000 || code === 1001 || code === 1005;
+  const streamBusy = () => {
+    if (!latestSocket) return false;
+    const state = latestSocket.readyState;
+    return state === 0 || state === 1;
+  };
   if (NativeWebSocket) window.WebSocket = new Proxy(NativeWebSocket, {
     construct(Target, args, NewTarget) {
       const socket = Reflect.construct(Target, args, NewTarget);
@@ -415,8 +428,13 @@
             if (reachable !== true) { nextProbeAt = 0; return; }
             if (!connectionRetryButton()) recovered();
           });
-          socket.addEventListener('close', () => {
-            if (latestSocket === socket && (!recoveringAt || now() - recoveringAt > 12000)) failed();
+          socket.addEventListener('close', event => {
+            if (latestSocket !== socket) return;
+            const code = event && typeof event.code === 'number' ? event.code : 1006;
+            if (orderlyClose(code)) return;
+            // The shell already shows its own retry control: it knows.
+            if (connectionRetryButton()) return;
+            if (!recoveringAt || now() - recoveringAt > 12000) failed();
           });
         }
       } catch (_) {}

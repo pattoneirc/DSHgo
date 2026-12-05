@@ -326,6 +326,53 @@ test('mobile drawer layout, interaction and injection regressions', {timeout: 30
     assert.equal(await tick(), 'ok');
     await evaluate('syntheticStream.close()');
   });
+  await t.test('an intentional mux reconnect is not an outage', async () => {
+    await evaluate("fetch('/api/health')");
+    const before = await evaluate('window.recoveryOfflineEvents');
+    await evaluate(`new Promise((resolve,reject)=>{
+      window.muxSocket=new WebSocket('ws://127.0.0.1:${server.address().port}/api/synthetic-stream');
+      muxSocket.onopen=()=>resolve(true);muxSocket.onerror=reject;
+    })`);
+    // DSH asks the mux to reconnect before each scheduled retry: close code 4000.
+    const socket = [...streamSockets].pop();
+    socket.write(Buffer.from([0x88, 0x02, 0x0f, 0xa0]));
+    socket.end();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await evaluate('muxSocket.readyState'), 3);
+    assert.equal(await evaluate('window.recoveryOfflineEvents'), before, 'no offline event is synthesized');
+    assert.equal(await tick(true, false), 'ok', 'the workbench is still connected');
+  });
+  await t.test('an abnormal stream close is still an outage', async () => {
+    await evaluate("fetch('/api/health')");
+    await evaluate(`new Promise((resolve,reject)=>{
+      window.deadSocket=new WebSocket('ws://127.0.0.1:${server.address().port}/api/synthetic-stream');
+      deadSocket.onopen=()=>resolve(true);deadSocket.onerror=reject;
+    })`);
+    [...streamSockets].pop().destroy(); // no close frame: the peer sees 1006
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await evaluate('window.deadSocket.readyState'), 3);
+    assert.equal(await tick(true, false), 'bad');
+    assert.equal(await tick(), 'ok');
+  });
+  await t.test('a live mux is never cancelled by a shell retry click', async () => {
+    await evaluate(`window.shellRetries2=0;const retry2=document.createElement('button');
+      retry2.id='shell-retry-2';retry2.setAttribute('aria-label','连接异常，点击立即重连');
+      retry2.onclick=()=>window.shellRetries2++;document.querySelector('nav').appendChild(retry2);
+      new Promise((resolve,reject)=>{window.liveSocket=new WebSocket('ws://127.0.0.1:${server.address().port}/api/synthetic-stream');
+        liveSocket.onopen=()=>resolve(true);liveSocket.onerror=reject;});`);
+    await evaluate('window.testClock+=5000;window.__dshNetworkChanged(true)');
+    assert.notEqual(await tick(), 'bad');
+    assert.equal(await evaluate('window.shellRetries2'), 0, 'an open mux is already the recovery');
+    [...streamSockets].pop().destroy();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    for (let i = 0; i < 5 && (await evaluate('window.shellRetries2')) === 0; i++) {
+      await evaluate('window.testClock+=20000');
+      await tick();
+    }
+    assert.equal(await evaluate('window.shellRetries2'), 1, 'the retry resumes once no stream is live');
+    await evaluate("document.querySelector('#shell-retry-2').remove();fetch('/api/health')");
+    assert.equal(await tick(), 'ok');
+  });
   await t.test('HTTP application errors never synthesize offline events',async()=>{
     await evaluate("fetch('/api/health')");
     const before=await evaluate('window.recoveryOfflineEvents');

@@ -1,0 +1,108 @@
+# DSHgo 本地修复说明（基于 V1.3）
+
+本文记录在 V1.3 代码基线上针对 issue #12、#13 的修复：根因、改动点、验证方式和未覆盖部分。
+对应提交见 `git log`（分支 `fix/session-and-reconnect`）。
+
+## 一、issue #12 — 沙箱 iframe 的 303 死循环
+
+### 根因
+
+`pc-plugin/bridge/dsh-phone-proxy.cjs` 的 `handlePhoneRequest()` 只要发现请求没有 `dsh-auth-` cookie，
+就用 `autoLogin()` 回一个 `303` + `Set-Cookie: ...; SameSite=Lax`。
+
+`SameSite=Lax` 的 cookie 只在顶层导航时才由浏览器附带。严格沙箱 iframe
+（`sandbox="allow-scripts"`）是 **opaque origin**，它发出的每个请求都被算作跨站，于是：
+
+1. iframe 请求不带 cookie → 桥接判定「未登录」→ 303 + 新 cookie
+2. 重定向后仍然不带 cookie → 再 303
+3. 无限循环，iframe 永远拿不到文档，画面全黑
+
+`curl` 不会施加 SameSite 语义，所以本地脚本看起来是通的 —— 这也是该问题容易漏掉的原因。
+
+### 改动
+
+- 新增 `isTopLevelNavigation(req)`：用 `Sec-Fetch-Dest: document` 判定顶层导航；旧 WebView 没有
+  `Sec-Fetch-*` 时退回看 `Accept` 是否请求文档。
+- 只有顶层导航继续走 303 换 cookie；其余请求（iframe 文档、脚本、样式、fetch/XHR）改用
+  **桥接自己的会话**代理上游：`bridgeSession()` 缓存一份 `dsh-auth-` cookie（10 分钟），
+  在转发时注入 `cookie` 头。
+- 会话被上游拒绝（401）时最多重签一次，不会循环；重签仍失败则回落到原有的端口重发现逻辑。
+- `autoLogin()` 的 `Location` 从 `./` 改为**原始 URL**，嵌套页面不会再被截断到父目录。
+- 新增开关 `DSH_PHONE_SESSION_FALLBACK=0`：关闭桥接会话回退，恢复「只重定向」的严格行为。
+
+### 安全边界
+
+桥接本来就是到工作台的唯一入口，而且**任何人只要 `GET /` 就能拿到一枚新签发的 cookie**。
+因此「桥接代持会话」并没有降低门槛，只是把这条既有路径显式化。若你的 tailnet 里有不受信任的
+设备，请用 ACL 限制到 8124 的访问，或设 `DSH_PHONE_SESSION_FALLBACK=0`。
+
+## 二、issue #13 — mux 被反复 `close(4000)`，工作区永远加载不出来
+
+报告里的调用栈是 DSH 自己的 `ConnectionController.loop()` → `onReconnectRequested` →
+`RemoteStreamMuxClient.reconnect()` → `socket.close(4000, 'reconnect requested')`。
+也就是说：**DSH 每次重试前都会主动关掉 mux**。真正的问题是它为什么一直判定「连接丢失」。
+
+### 改动一：WebSocket 升级也做端口重发现（根因）
+
+`forward()` 在 `ECONNREFUSED` / 401 时会重新发现工作台端口，但 `proxyUpgrade()` 直接用
+`appPort`，从不重发现。一旦端口指向了进程里另一个 web root（代码注释里明确提到「一个进程可能
+托管多个 web root」），页面加载会自愈，**WebSocket 却会一直打在错误端口上**，每次握手都拿到
+非 101 响应 —— 这正是报告里 `ERR_WS_UPGRADE` 46 次/30 秒的来源，而同一时刻浏览器里只有
+约 1 次/20 秒（浏览器走的 `forward()` 已经自愈）。
+
+现在 `proxyUpgrade()` 在「上游回复非 101」或「连接被拒绝/重置」时，重新发现端口并重试一次；
+仍然失败则关闭连接，不会循环。`/__local` 与 `/__insp` 的固定端口路径不受影响。
+
+### 改动二：不再把 DSH 自己的重连当成断网（回环放大）
+
+`phone-app/res/raw/mobile_ui.js` 之前对**任何** `/api/` WebSocket 关闭都调用 `failed()`，
+包括 DSH 自己发起的 `close(4000)`。`failed()` 会置 `needsRecovery`，下一次轮询就会去点 DSH 的
+「立即重连」按钮；而这个动作又会关掉刚建好的 mux（4000）—— 形成自激回路。
+
+修复：
+
+- `close` 事件里忽略 `4000 / 1000 / 1001 / 1005`（DSH 的主动重连与有序关闭），只把异常关闭
+  （1006 等）当作断网证据；若 DSH 自己已经显示重连控件，说明它已知晓，不再重复标记。
+- `reconnectWorkbench()` 在**有 mux 处于 CONNECTING/OPEN** 时不再点「立即重连」按钮，
+  改为派发 `offline`/`online` 让 DSH 重新武装连接代次（不重载、不重发、不动现有 socket）。
+  流关闭后，重连按钮照常可用。
+
+## 三、验证
+
+### 本地回归（不需要手机和 Android SDK）
+
+```bat
+:: 电脑插件：28 项
+cd pc-plugin && node --test
+
+:: 手机端注入脚本：23 项（需要 Chromium 内核浏览器；默认找 Edge）
+cd phone-app && node --test mobile-ui.test.cjs
+```
+
+本次新增的用例：
+
+- `pc-plugin/session.test.cjs`（7 项）：沙箱 iframe 走代理不再 303、顶层导航仍拿 cookie、
+  重定向回原 URL、旧 WebView 无 `Sec-Fetch-*` 时的回退、opaque origin 的 POST 不再 401、
+  会话过期只重签一次、`DSH_PHONE_SESSION_FALLBACK=0` 的严格模式。
+- `pc-plugin/connection.test.cjs`（+3 项）：错误 web root 回 401 时重发现、端口被拒时重发现、
+  重发现也无法解决时只扫描一次并关闭连接。
+- `phone-app/mobile-ui.test.cjs`（+3 项）：`close(4000)` 不产生断网事件、1006 仍算断网、
+  有活跃 mux 时不点重连按钮、流关闭后重连恢复。
+
+### 真机验证要点
+
+1. **#12**：在远程工作台里打开任意以严格沙箱 iframe 承载的内容（例如 wallpaper-engine 的 web 壁纸）。
+   v1.3 是整块黑屏；修复后应正常渲染。用 `curl -i` 对同一路径应看到 200 而不是反复 303。
+2. **#13**：保持 App 前台，观察工作区列表与 `adb logcat | grep ERR_WS_UPGRADE`。
+   修复后握手失败应显著减少，`/api/remote.mux` 不再每 1–8 秒被关闭。
+3. 两端都要更新：APK 覆盖安装 + 电脑重跑 `pc-plugin/install.bat` 并重启 dsh。
+
+## 四、未覆盖部分
+
+- **#5**（Android 17 / WebView 150 卡在「远程连接中」）：需要对应设备复现。V1.3 已做过
+  polyfill 与 UA 相关修复，本次没有再改；报告附件里的加载时序没有可复现环境。
+- **#4**（非局域网时 `*.ts.net` 解析失败）：V1.2/V1.3 已在
+  `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100.100.100.100")` 并加路由，
+  报告者是 v1.1。本次未改动，建议在 v1.3+ 上复测。
+- 本次没有编译 APK：本机没有 JDK / Android SDK。Java 侧未改，改动只在 `res/raw/mobile_ui.js`
+  （运行时加载）与 PC 插件（纯 Node），但正式发版仍建议用 `phone-app/build.bat` 完整打一次包。

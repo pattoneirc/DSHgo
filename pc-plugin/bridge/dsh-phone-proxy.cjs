@@ -6,11 +6,16 @@
 // changes. The app's real web port is taken from argv and re-discovered on
 // connection failures.
 //
-// Login is fully automatic: when a request arrives without a dsh-auth cookie
-// (typical for Android home-screen / external-app launches, which browsers
-// treat as cross-site and therefore drop SameSite=Strict cookies), the proxy
-// performs the token exchange with the local `dsh web` instance on the phone's
-// behalf and answers a redirect carrying the cookie as SameSite=Lax.
+// Login is fully automatic: when a top-level request arrives without a dsh-auth
+// cookie (typical for Android home-screen / external-app launches, which
+// browsers treat as cross-site and therefore drop SameSite=Strict cookies), the
+// proxy performs the token exchange with the local `dsh web` instance on the
+// phone's behalf and answers a redirect carrying the cookie as SameSite=Lax.
+//
+// Only a top-level navigation can ever send that Lax cookie back. A sandboxed
+// iframe is an opaque origin, so every one of its requests is cross-site and
+// cookie-less: redirecting it would loop forever (issue #12). Those requests are
+// proxied with the bridge's own session cookie instead - see bridgeSession().
 const http = require('http');
 const net = require('net');
 const fs = require('fs');
@@ -155,12 +160,48 @@ function mintCookie() {
   });
 }
 
-async function autoLogin(res) {
+// A session cookie the bridge holds for itself. Requests that can never carry
+// the client-side cookie (sandboxed iframes are an opaque origin, so a Lax
+// cookie is not attached to any of their requests) are proxied with this one
+// instead of being redirected in a loop. The bridge is the only path to the
+// app and already hands a freshly minted cookie to any top-level visitor, so
+// this grants nothing a plain `GET /` walk-through did not grant before;
+// DSH_PHONE_SESSION_FALLBACK=0 turns the behaviour off for stricter setups.
+const SESSION_TTL = 10 * 60 * 1000;
+let sessionCookie = null;
+let sessionCookieAt = 0;
+const sessionFallback = process.env.DSH_PHONE_SESSION_FALLBACK !== '0';
+
+function bridgeSession() {
+  if (sessionCookie && Date.now() - sessionCookieAt < SESSION_TTL) return Promise.resolve(sessionCookie);
+  return mintCookie().then((pair) => {
+    sessionCookie = pair;
+    sessionCookieAt = Date.now();
+    return pair;
+  });
+}
+
+// Only a top-level navigation can carry a SameSite=Lax cookie back. Everything
+// else - a sandboxed iframe document, a script, a stylesheet, an XHR/fetch from
+// an opaque origin - is cross-site by the browser's bookkeeping and must be
+// proxied, never redirected.
+function isTopLevelNavigation(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const dest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
+  if (dest) return dest === 'document';
+  // WebViews older than the Sec-Fetch-* headers: the Accept header is the only
+  // remaining signal, and only a navigation asks for a whole document.
+  return /text\/html|application\/xhtml\+xml/i.test(String(req.headers.accept || ''));
+}
+
+async function autoLogin(req, res) {
   try {
     const pair = await mintCookie();
     res.writeHead(303, {
       'set-cookie': pair + COOKIE_ATTRS,
-      location: './',
+      // Re-issue the exact URL: './' truncates the path for any nested document
+      // and would land the user back on a directory listing.
+      location: req && req.url ? req.url : './',
       'cache-control': 'no-store',
       // COOP/COEP must be on EVERY hop of the redirect chain or the final
       // document is not cross-origin isolated (no SharedArrayBuffer).
@@ -198,18 +239,35 @@ function waitingPage(res, note) {
 <p>若长时间没有反应，请确认电脑 DSH 已运行且 dsh-phone-remote 插件已启用。</p></div></body></html>`);
 }
 
-function forward(req, res, targetPort, retried) {
+// Proxy with the bridge's own session cookie: used for requests the browser
+// will never decorate with `dsh-auth-` (sandboxed iframe documents and their
+// subresources). `authRetried` stops a rejected session from looping.
+async function forwardWithSession(req, res, authRetried) {
+  let pair;
+  try {
+    pair = await bridgeSession();
+  } catch (e) {
+    if (res.destroyed || res.writableEnded) return;
+    return waitingPage(res, '登录服务未就绪，请稍后刷新（' + e.message + '）');
+  }
+  if (res.destroyed || res.writableEnded) return;
+  forward(req, res, appPort, false, pair, authRetried);
+}
+
+function forward(req, res, targetPort, retried, sessionCookie, authRetried) {
   if (res.destroyed || res.writableEnded) return;
   if (!targetPort) {
     if (retried || !['GET', 'HEAD'].includes(req.method)) return waitingPage(res, '正在识别桌面工作台，尚未提交此请求。');
-    discoverAppPort().then(port => forward(req, res, port, true));
+    discoverAppPort().then(port => forward(req, res, port, true, sessionCookie, authRetried));
     return;
   }
   // A consumed request body cannot be replayed. Never retry commands/uploads.
   const canRetry = !retried && (req.method === 'GET' || req.method === 'HEAD')
     && !req.headers['transfer-encoding'] && !Number(req.headers['content-length']);
+  const baseHeaders = rewriteHeaders(req.headers);
+  if (sessionCookie) baseHeaders.cookie = sessionCookie;
   const upstream = http.request(
-    { host: '127.0.0.1', port: targetPort, method: req.method, path: req.url, headers: rewriteHeaders(req.headers) },
+    { host: '127.0.0.1', port: targetPort, method: req.method, path: req.url, headers: baseHeaders },
     (up) => {
       upstream.setTimeout(0);
       up.on('error', () => res.destroy());
@@ -225,8 +283,15 @@ function forward(req, res, targetPort, retried) {
         up.on('end', async () => {
           const body = Buffer.concat(chunks).toString('utf8');
           if (/Authorization bearer|invalid_api_key|"unauthorized"/i.test(body)) {
+            // A bridge session can age out or be signed by a root that just
+            // restarted: re-mint once before falling back to port discovery.
+            if (sessionCookie && !authRetried && !res.destroyed) {
+              sessionCookie = null;
+              sessionCookieAt = 0;
+              return forwardWithSession(req, res, true);
+            }
             const p = await discoverAppPort();
-            if (p && p !== targetPort && !res.destroyed) return forward(req, res, p, true);
+            if (p && p !== targetPort && !res.destroyed) return forward(req, res, p, true, sessionCookie, authRetried);
           }
           const h = { ...headers0, 'cross-origin-resource-policy': 'cross-origin' };
           if (res.destroyed) return;
@@ -295,7 +360,7 @@ function forward(req, res, targetPort, retried) {
   upstream.on('error', async (e) => {
     if (res.destroyed || res.writableEnded) return;
     if (canRetry && !res.headersSent && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET')) {
-      return forward(req, res, await discoverAppPort(), true);
+      return forward(req, res, await discoverAppPort(), true, sessionCookie, authRetried);
     }
     waitingPage(res);
   });
@@ -474,22 +539,40 @@ function forwardLocal(req, res) {
   req.pipe(r);
 }
 
-function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader) {
+function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader, retried) {
   const headers = rewriteHeaders(req.headers);
   headers['connection'] = 'Upgrade';
   headers['upgrade'] = req.headers.upgrade || 'websocket';
   if (hostHeader) { headers['host'] = hostHeader; headers['origin'] = 'http://' + hostHeader; }
   const r = http.request({ host: '127.0.0.1', port, method: req.method, path: pathOverride || req.url, headers });
   let peer = null;
+  let settled = false;
   const close = () => {
+    settled = true;
     r.destroy();
     if (peer) peer.destroy();
     socket.destroy();
+  };
+  // A stale app port answers an upgrade with a plain HTTP response (a 401 from
+  // another web root the process happens to host) or refuses the connection.
+  // forward() re-discovers in exactly those cases; the socket path did not, so
+  // one bad discovery kept every later handshake failing as ERR_WS_UPGRADE
+  // while ordinary page loads healed themselves.
+  const rediscover = () => {
+    if (settled) return;
+    settled = true;
+    r.destroy();
+    discoverAppPort().then((target) => {
+      if (socket.destroyed) return;
+      if (!target || target === port) { socket.destroy(); return; }
+      proxyUpgrade(req, socket, head, target, pathOverride, hostHeader, true);
+    }, () => socket.destroy());
   };
   socket.once('error', close);
   socket.once('close', close);
   r.setTimeout(15000, close);
   r.on('upgrade', (res, upstream, headBuf) => {
+    settled = true;
     peer = upstream;
     r.setTimeout(0);
     upstream.setTimeout(0);
@@ -510,6 +593,11 @@ function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader) {
   });
   r.on('response', (res) => {
     r.setTimeout(0);
+    if (!retried && !pathOverride && !hostHeader) {
+      // Never an upgrade: the port we believed in is not the workbench.
+      res.resume();
+      return rediscover();
+    }
     res.once('error', close);
     const lines = [`HTTP/1.1 ${res.statusCode} ${res.statusMessage || ''}`];
     for (const [k, v] of Object.entries(res.headers)) {
@@ -518,7 +606,11 @@ function proxyUpgrade(req, socket, head, port, pathOverride, hostHeader) {
     socket.write(lines.join('\r\n') + '\r\n\r\n');
     res.pipe(socket);
   });
-  r.on('error', close);
+  r.on('error', (e) => {
+    if (!settled && !retried && !pathOverride && !hostHeader
+        && (e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET')) return rediscover();
+    close();
+  });
   r.end();
 }
 
@@ -530,9 +622,17 @@ const handlePhoneRequest = (req, res) => {
     const isLogin = req.url.includes('token=');
     const hasCookie = String(req.headers.cookie || '').includes('dsh-auth-');
     if (!isLogin && !hasCookie) {
-      if (req.method === 'GET' || req.method === 'HEAD') return autoLogin(res);
-      res.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      return res.end(JSON.stringify({ error: '登录已失效，请重新连接后再发送。' }));
+      // Only a top-level navigation can accept the Lax login cookie. A sandboxed
+      // iframe is an opaque origin, so its requests are cross-site forever: the
+      // redirect would re-issue a cookie that never comes back and the iframe
+      // would reload itself in an endless 303 loop. Proxy those with the bridge
+      // session instead (no redirect, no cookie required from the client).
+      if (isTopLevelNavigation(req) || !sessionFallback) {
+        if (req.method === 'GET' || req.method === 'HEAD') return autoLogin(req, res);
+        res.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ error: '登录已失效，请重新连接后再发送。' }));
+      }
+      return void forwardWithSession(req, res, false);
     }
     forward(req, res, isLogin ? CLI_PORT : appPort, false);
   }
@@ -545,7 +645,7 @@ const handlePhoneUpgrade = (req, socket, head) => {
     if (lm) {
       return proxyUpgrade(req, socket, head, parseInt(lm[1], 10), lm[2] || '/', '127.0.0.1:' + lm[1]);
     }
-    proxyUpgrade(req, socket, head, appPort, req.url, null);
+    proxyUpgrade(req, socket, head, appPort, null, null);
   }
 
 http
