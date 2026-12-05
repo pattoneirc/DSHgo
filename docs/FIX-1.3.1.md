@@ -72,12 +72,20 @@
 ### 本地回归（不需要手机和 Android SDK）
 
 ```bat
-:: 电脑插件：29 项
+:: 电脑插件：31 项
 cd pc-plugin && node --test
 
-:: 手机端注入脚本：23 项（需要 Chromium 内核浏览器；默认找 Edge）
-cd phone-app && node --test mobile-ui.test.cjs
+:: 手机端：24 项（23 项注入脚本 + 1 项 Java 策略审计）
+:: 需要 Chromium 内核浏览器（默认找 Edge）和 JDK 17
+set JAVA_HOME=D:\dshgo-toolchain\jdk17
+set TMP=D:\dshgo-toolchain\tmp
+set TEMP=%TMP%
+cd phone-app && node --test
 ```
+
+> `native-policy.test.cjs` 会调用 `javac` 编译 `NetworkChangePolicy` / `EndpointPolicy` 并跑断言；
+> 它用 `os.tmpdir()` 作为输出目录，本机 `%LOCALAPPDATA%\Temp` 不可写时必须重定向 `TMP`/`TEMP`，
+> 否则会误报编译失败（编译器连输出目录都建不了）。
 
 本次新增的用例：
 
@@ -285,3 +293,28 @@ dsh --profile web --no-open --port 0
 同机同时跑多个 dsh 实例时，可能扫到另一个实例的端口（本次隔离测试就出现了 `app port null`），
 随后靠 cookie 探测逐个排除。生产环境通常只有一个桌面实例，不受影响；
 如果以后要支持多实例，这里需要按 `DSH_HOME`/用户数据目录过滤。
+
+## 九、模拟器实测（安装 / 启动）
+
+本机跑着一台 **Android 15（SDK 35）x86_64** 模拟器，`ro.product.cpu.abilist` 是
+`x86_64,arm64-v8a,x86`（带 arm64 转译），所以只含 arm64/armv7 的 APK 也能装。
+
+| 项目 | 结果 |
+|---|---|
+| `adb install -r DSHRemote.apk` | **Success**（33 441 338 bytes，全新安装） |
+| 启动 `MainActivity` | **成功**，无 `FATAL` / `FATAL EXCEPTION` / ANR |
+| 进程存活 | 是（`pidof com.dsh.remote` 持续有值） |
+| 原生库加载 | 走转译层（日志里 `libnb` / `HP` / `library_path=.../lib/arm64`） |
+| 界面 | **停在开屏动画超过 45 秒**，没有进入「欢迎使用 DSHgo / 登录 Tailscale」 |
+
+判断：**包本身能装、能起、不崩**；开屏不消失最可能是 arm64→x86_64 转译下
+`libgojni`（Go 写的隧道内核）初始化卡住 —— 模拟器也没有真正的 TUN/VPN 能力。
+`MainActivity.onCreate` 里 `Tunnel.get(this).ensureEngine()` 是同步调用，卡在那里主线程就不再到
+`handler.post(ticker)`，30 秒兜底自然也轮不到。
+
+所以这条**不能**当作 App 的缺陷，需要 arm64 真机（你手上的 Android 14/16）复测：
+真机上如果能在几秒内进到登录页，就说明是转译问题；如果同样卡住，那才是新 bug。
+
+顺带确认：`build.bat` 会主动删掉 `x86`/`x86_64` 的 so，所以官方包和本构建都是 arm-only；
+x86_64 AVD 要想跑，只能依赖系统自带的 arm 转译（本机这台有，很多 AVD 没有，会报
+`INSTALL_FAILED_NO_MATCHING_ABIS`）。
