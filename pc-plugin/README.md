@@ -1,31 +1,52 @@
-# dsh-phone-remote V1.3
+# dsh-phone-remote V1.3.1
 
 DSHgo 的电脑端桥接插件。负责把手机请求交给电脑上运行的 dsh 工作台，维持页面/实时连接、登录转接和本地端口穿透。
 
-V1.3 修复桌面 CLI 路径自动发现、Serve 失败重复等待，以及 WebView 页面启动兼容性。完整边界见仓库 docs/V1.3验收记录.md。
+适配并实测于 **dsh 0.2.2-rc.5**（CLI `dsh web` 参数、`dsh.bundle.patch` 组合包格式、`DSH_HOME` 解析）。
 
-已有 DSH 任务运行时先不要重启。桥接页面修复可以单独重启桥接生效；CLI 路径与 Serve 退避需要重新加载完整插件，在任务结束后重启桌面端。
+## V1.3.1 变更
 
-## 从 V1.1 / V1.2 升级到 V1.3
+- 沙箱 iframe 不再无限 303（对应 issue #12）：只有顶层导航拿 Lax cookie，其余请求用桥接自持会话代理。
+- WebSocket 升级遇到错误 web root / 端口失效会重新发现端口并重试一次（对应 issue #13 的 `ERR_WS_UPGRADE` 风暴）。
+- 新增兼容开关 `DSH_PHONE_NO_TRANSPORT=1`（或配置 `injectTransport: false`）（对应 issue #5 的反馈诉求）。
+- 安装脚本现在会把插件**选进** `dsh.profile.bundles`：dsh 0.2.2 只组合该列表里的包，
+  只写依赖不会加载（实测确认）。同时支持 `DSH_HOME`，不再硬编码 `~/.dsh`。
 
-1. 使用配套的 `DSHgo-pc-plugin-v1.3.zip`，完整解压。
-2. 打开 `pc-plugin` 文件夹，双击 `install.bat`，覆盖更新原有插件。
-3. 退出并重新打开 dsh 桌面版。
-4. 手机覆盖安装配套 `DSHgo-v1.3.apk`。
+## 安装（dsh 0.2.x）
 
-原有 Tailscale 安装与账号继续使用，无须额外安装第二套远程工具。若使用自定义配置，请保留并检查配置。
+**方式一：双击安装（本插件自带）**
 
-## 为什么必须升级电脑插件
+1. 安装 [Tailscale](https://tailscale.com/) 并登录与手机相同的 tailnet。
+2. 进入 `pc-plugin/` 双击 `install.bat`。
+3. 重启 dsh。插件会出现在 **插件 → 已安装插件 → dsh-phone-remote**。
 
-V1.2 的文件续传需要电脑端提供分块暂存、已确认偏移和最终回执接口；旧插件没有这些能力。新版还修复端口发现、桥接缓存、实时流与 WebSocket 转发问题，并在工作台启动前装载新版手机传输逻辑。
+`install.bat` 会把文件放到 `<DSH_HOME>/bundles/dsh-phone-remote`、给每个 profile 建
+`node_modules` 链接、写入 `link:` 依赖，并把包名追加到该 profile 的 `dsh.profile.bundles`。
+重复运行安全，不会出现 `lib/lib` 或 `bridge/bridge`。
 
-只更新手机 APK 仍能获得手机端 DNS/应用专用 VPN 修复，但要获得完整文件续传和桥接修复，需要两端一起升级。
+**方式二：官方插件管理器**
 
-- 分块 32 KiB–1 MiB 自适应，从 128 KiB 开始；不重复执行消息/最终提交。
-- 电脑临时文件流式落盘，网络断开可继续；App/WebView 被杀、桥接重启后需要重新选择文件。
-- 单文件协议上限 2 GiB（尚未实测该大小）；最多 8 个暂存上传、总额度 4 GiB。
-- 运行时清理 30 分钟无活动暂存；异常退出的临时目录不保证自动回收。
-- 图片保持 DSH 原有图片消息协议，不能把分块续传视作所有图片问题已解决。
+- 在 **插件 → 添加插件** 里选这个本地目录；
+- 或命令行：`dsh plugin --profile web add <本目录>`，然后把 `dsh-phone-remote`
+  加进该 profile `package.json` 的 `dsh.profile.bundles`（这一步不会自动做）。
+
+## 配置
+
+`cordis.patch.yml` 中 `phone-remote` 条目，全部可选：
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `bridgePort` | 8124 | 手机入口端口 |
+| `cliPort` | 8090 | 签发 cookie 的 `dsh web` 实例端口 |
+| `minter` | true | 是否自动拉起 `dsh web` 子进程 |
+| `trustedHost` | "" | 传给 `dsh web --trusted-host` |
+| `serve` | true | 是否自动 `tailscale serve` |
+| `dshBin` | "dsh" | 找不到时指向桌面版自带 CLI |
+| `tailscaleBin` | "tailscale" | tailscale CLI 路径 |
+| `injectTransport` | true | false = 原样透传工作台 HTML（#5 兼容模式） |
+
+环境变量覆盖：`DSH_PHONE_BRIDGE_PORT` / `DSH_PHONE_CLI_PORT` / `DSH_PHONE_NO_SERVE` /
+`DSH_PHONE_NO_TRANSPORT` / `DSH_PHONE_SESSION_FALLBACK`。
 
 ## 兼容模式（issue #5）
 
@@ -41,18 +62,23 @@ set DSH_PHONE_NO_TRANSPORT=1
 
 V1.3 起不再强制注入 `COOP/COEP`；如需恢复跨源隔离可设 `DSH_PHONE_CROSS_ORIGIN_ISOLATION=1`。
 
-## 首次安装
+## 从 V1.3 / 更低版本升级
 
-先安装 [Tailscale](https://tailscale.com/) 并登录与手机相同的 tailnet，再双击 `install.bat`，完成后重启 dsh。
+1. 用配套的插件包完整解压。
+2. 进入 `pc-plugin` 双击 `install.bat`（会覆盖文件并补上 `dsh.profile.bundles` 选择）。
+3. 退出并重新打开 dsh 桌面版。
+4. 手机覆盖安装配套 APK。
+
+已有 DSH 任务运行时先不要重启。任务结束后再重启桌面端加载完整插件更新。
+
+## 组件
 
 | 组件 | 作用 |
 |---|---|
-| minter | dsh web 子进程，签发登录 Cookie |
+| minter | `dsh web` 子进程，签发登录 Cookie |
 | bridge | 默认 8124，转发页面、文件、实时连接和本地端口请求 |
-| serve | 用 tailscale serve 发布到自己的 tailnet |
+| serve | 用 `tailscale serve` 发布到自己的 tailnet |
 
-安装脚本更新 `~/.dsh/bundles/dsh-phone-remote` 并注册到已有 dsh profile。重复安装不会产生 lib/lib 或 bridge/bridge。
+卸载：从 profile 的 `dsh.profile.bundles` 和 `dependencies` 里移除 `dsh-phone-remote`，重启 dsh。
 
-配置见 `cordis.patch.yml` 中 phone-remote 条目。卸载时从 profile 的 package.json 移除 dsh-phone-remote 依赖，并移除对应配置，再重启 dsh。
-
-完整更新与测试限制见 [V1.3 发布说明](https://github.com/just-a-FA-for-name/DSHgo/releases/tag/v1.3)。
+完整更新与测试限制见仓库 `docs/FIX-1.3.1.md`。

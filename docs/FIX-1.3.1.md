@@ -245,3 +245,43 @@ x86/x86_64 的 so）。x86_64 的 AVD 会报 `INSTALL_FAILED_NO_MATCHING_ABIS`�
 要么直接上真机。
 
 装好后按第三节的「真机验证要点」走一遍即可。
+
+## 八、对 dsh 0.2.2-rc.5 的适配
+
+本机 dsh 是 **0.2.2-rc.5**（`dsh --version`），插件原来按更早的版本写的，这次逐项核对并修正。
+
+### 实测验证方式
+
+用一个独立的 `DSH_HOME` 做隔离，不动用户正在用的配置：
+
+```bat
+set DSH_HOME=D:\dshgo-toolchain\dshhome
+dsh plugin --profile web add <pc-plugin 目录>
+dsh --profile web --no-open --port 0
+```
+
+结果：插件被加载（`apply()` 执行、minter 子进程起来、bridge 监听成功），
+说明在 0.2.2 上的插件 API（`apply(ctx, config)`、`ctx.effect`、`ctx.logger`）和组合包格式都成立。
+
+### 仍然兼容的部分（核对过，未改动）
+
+- `dsh web --host/--port/--no-open/--trusted-host` 四个参数都还在。
+- `dsh.bundle.patch: "./cordis.patch.yml"` + `{insert: [...]}` 仍是当前格式（manifest 里是 `z.literal`）。
+- 登录 token 仍然是日志里的 `token=...`，桥接读取方式不变。
+
+### 修掉的两处不兼容
+
+1. **只写依赖不会被加载**。0.2.2 只组合 `dsh.profile.bundles` 里列出的包；
+   实测 `dsh plugin add` 对一个已安装的包**不会**把它补进该列表，老的 `install.ps1`
+   也只写 `dependencies`。结果是插件「装上了但从不加载」。
+   现在安装脚本会把 `dsh-phone-remote` 追加进 `dsh.profile.bundles`（幂等、保留其他字段、无 BOM）。
+2. **`DSH_HOME` 没被遵守**。插件日志和安装目标原来硬编码 `~/.dsh`，而 profile 走
+   `DSH_HOME`。现在 `lib/index.js`、`bridge/dsh-phone-proxy.cjs`、`install.ps1` 都优先读
+   `DSH_HOME`。
+
+### 已知限制
+
+`bridge/find-app-port.ps1` 用进程名 + `desktop-host` 匹配，取第一个命中的进程。
+同机同时跑多个 dsh 实例时，可能扫到另一个实例的端口（本次隔离测试就出现了 `app port null`），
+随后靠 cookie 探测逐个排除。生产环境通常只有一个桌面实例，不受影响；
+如果以后要支持多实例，这里需要按 `DSH_HOME`/用户数据目录过滤。

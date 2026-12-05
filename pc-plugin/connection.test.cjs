@@ -249,7 +249,7 @@ test('reinstall replaces plugin files without nesting directories', {
   t.after(() => fs.rmSync(home, {recursive: true, force: true}));
   const install = () => execFileSync('powershell.exe', [
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'install.ps1')
-  ], {env: {...process.env, USERPROFILE: home}, stdio: 'pipe', timeout: 6000});
+  ], {env: {...process.env, DSH_HOME: '', USERPROFILE: home}, stdio: 'pipe', timeout: 6000});
   install();
   const destination = path.join(home, '.dsh/bundles/dsh-phone-remote');
   fs.writeFileSync(path.join(destination, 'lib/index.js'), 'outdated plugin');
@@ -258,6 +258,53 @@ test('reinstall replaces plugin files without nesting directories', {
     fs.readFileSync(path.join(__dirname, 'lib/index.js'), 'utf8'));
   assert.equal(fs.existsSync(path.join(destination, 'lib/lib')), false);
   assert.equal(fs.existsSync(path.join(destination, 'bridge/bridge')), false);
+});
+
+test('the installer selects the bundle in dsh.profile.bundles and preserves the manifest', {
+  skip: process.platform !== 'win32', timeout: 15000
+}, t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugin-select-'));
+  t.after(() => fs.rmSync(home, {recursive: true, force: true}));
+  const profileDir = path.join(home, '.dsh/profiles/web');
+  fs.mkdirSync(profileDir, {recursive: true});
+  const manifest = path.join(profileDir, 'package.json');
+  fs.writeFileSync(manifest, JSON.stringify({
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: {'@deepseek-ai/dsh-base': '0.2.2-rc.5'},
+    dsh: {profile: {bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']}},
+  }, null, 2));
+  const install = () => execFileSync('powershell.exe', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'install.ps1')
+  ], {env: {...process.env, DSH_HOME: '', USERPROFILE: home}, stdio: 'pipe', timeout: 6000});
+
+  install();
+  const after = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.deepEqual(after.dsh.profile.bundles,
+    ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-phone-remote']);
+  assert.equal(after.name, 'dsh-profile-web');       // unrelated fields survive
+  assert.equal(after.private, true);
+  assert.equal(after.dependencies['@deepseek-ai/dsh-base'], '0.2.2-rc.5');
+  assert.match(after.dependencies['dsh-phone-remote'], /^link:/);
+  // No BOM: dsh's JSON.parse rejects one.
+  assert.notEqual(fs.readFileSync(manifest).subarray(0, 3).toString('hex'), 'efbbbf');
+
+  install(); // idempotent: still exactly one selection, unchanged otherwise
+  const again = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.deepEqual(again.dsh.profile.bundles, after.dsh.profile.bundles);
+});
+
+test('the installer honours DSH_HOME instead of ~/.dsh', {
+  skip: process.platform !== 'win32', timeout: 15000
+}, t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plugin-home-'));
+  const dshHome = path.join(home, 'custom-dsh-home');
+  t.after(() => fs.rmSync(home, {recursive: true, force: true}));
+  execFileSync('powershell.exe', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'install.ps1')
+  ], {env: {...process.env, USERPROFILE: home, DSH_HOME: dshHome}, stdio: 'pipe', timeout: 6000});
+  assert.equal(fs.existsSync(path.join(dshHome, 'bundles/dsh-phone-remote/lib/index.js')), true);
+  assert.equal(fs.existsSync(path.join(home, '.dsh/bundles')), false);
 });
 
 test('a stale app port is re-discovered instead of failing every later upgrade', { timeout: 4000 }, async (t) => {

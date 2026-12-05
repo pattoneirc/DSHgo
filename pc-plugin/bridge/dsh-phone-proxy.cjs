@@ -37,7 +37,7 @@ const CLI_PORT = Number(process.env.DSH_PHONE_CLI_PORT) || 8090; // local `dsh w
 const TRANSPORT_INJECTION = process.env.DSH_PHONE_NO_TRANSPORT !== '1';
 const AUTHORITY = '127.0.0.1:4505'; // stable identity the app trusts (loopback)
 const DISCOVER = path.join(__dirname, 'find-app-port.ps1');
-const CLI_LOG = process.env.DSH_PHONE_CLI_LOG || require('path').join(require('os').homedir(), '.dsh', 'logs', 'dsh-web-serve.log');
+const CLI_LOG = process.env.DSH_PHONE_CLI_LOG || require('path').join(process.env.DSH_HOME || require('path').join(require('os').homedir(), '.dsh'), 'logs', 'dsh-web-serve.log');
 const COOKIE_ATTRS = '; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax';
 let appPort = Number(process.argv[2]) || null;
 const { createUploads } = require('./resumable-upload.cjs');

@@ -40,12 +40,15 @@ import {resolveDshBin,serveRetryDelay} from "./runtime.js";
 
 export const name = "phone-remote";
 
-function homeDir() {
-  return process.env.USERPROFILE || process.env.HOME || os.homedir();
+// DSH_HOME is the authoritative home for profiles and logs when set (dsh
+// 0.2.x resolves profiles from it); otherwise the default is ~/.dsh.
+function dshHomeDir() {
+  if (process.env.DSH_HOME) return process.env.DSH_HOME;
+  return path.join(process.env.USERPROFILE || process.env.HOME || os.homedir(), ".dsh");
 }
 
 function logFile(file) {
-  const dir = path.join(homeDir(), ".dsh", "logs");
+  const dir = path.join(dshHomeDir(), "logs");
   try { mkdirSync(dir, { recursive: true }); } catch {}
   return path.join(dir, file);
 }
