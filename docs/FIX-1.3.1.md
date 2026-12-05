@@ -72,7 +72,7 @@
 ### 本地回归（不需要手机和 Android SDK）
 
 ```bat
-:: 电脑插件：28 项
+:: 电脑插件：29 项
 cd pc-plugin && node --test
 
 :: 手机端注入脚本：23 项（需要 Chromium 内核浏览器；默认找 Edge）
@@ -88,6 +88,7 @@ cd phone-app && node --test mobile-ui.test.cjs
   重发现也无法解决时只扫描一次并关闭连接。
 - `phone-app/mobile-ui.test.cjs`（+3 项）：`close(4000)` 不产生断网事件、1006 仍算断网、
   有活跃 mux 时不点重连按钮、流关闭后重连恢复。
+- `pc-plugin/connection.test.cjs`（+1 项）：`DSH_PHONE_NO_TRANSPORT=1` 时 HTML 逐字节透传、不被改写。
 
 ### 真机验证要点
 
@@ -97,12 +98,48 @@ cd phone-app && node --test mobile-ui.test.cjs
    修复后握手失败应显著减少，`/api/remote.mux` 不再每 1–8 秒被关闭。
 3. 两端都要更新：APK 覆盖安装 + 电脑重跑 `pc-plugin/install.bat` 并重启 dsh。
 
-## 四、未覆盖部分
+## 四、#5（Android 17 / WebView 150 卡在「正在载入」）
 
-- **#5**（Android 17 / WebView 150 卡在「远程连接中」）：需要对应设备复现。V1.3 已做过
-  polyfill 与 UA 相关修复，本次没有再改；报告附件里的加载时序没有可复现环境。
-- **#4**（非局域网时 `*.ts.net` 解析失败）：V1.2/V1.3 已在
-  `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100.100.100.100")` 并加路由，
-  报告者是 v1.1。本次未改动，建议在 v1.3+ 上复测。
-- 本次没有编译 APK：本机没有 JDK / Android SDK。Java 侧未改，改动只在 `res/raw/mobile_ui.js`
-  （运行时加载）与 PC 插件（纯 Node），但正式发版仍建议用 `phone-app/build.bat` 完整打一次包。
+### 已确认的事实（来自报告附件）
+
+- 网络层全部正常：隧道 active、tx/rx 增长、MagicDNS 解析成功、443 返回 303、bridge 转发与直连
+  逐项比对一致（`client-modules` 46345 B、入口 JS 941436 B，状态/类型/长度全部 MATCH）。
+- 服务端发出的 HTML 是完整的：`rawLen=7109 textLen=41976 complete=true boot=true scripts=13`。
+- WebView 内部：`readyState=loading`、`document.body === null`、`__DSH_BOOT__` 不存在，
+  心跳（setInterval）仍在跑 —— 说明**主线程没死循环，是 HTML 解析器卡在一个同步脚本上**。
+- 脚本序列：`1:inline 2:inline 3:client-modules/client.js&rev=… 4:inline …`；`scripts=4` 表示
+  解析停在第 4 个脚本之前。
+- 同时捕获到 `message` 为空的脚本错误（典型跨源脚本错误形态），以及一次
+  `GET /plugins/??@deepseek-ai/dsh-client-ui-plan/client.js,… -> 404`。
+- 同一套 HTML 在电脑 Chrome 上完全正常。
+
+### 本次做的
+
+报告者的第 2 条诉求是「提供兼容模式开关」。V1.3 已经默认不再强加 `COOP/COEP`，本次补上注入开关：
+
+- 环境变量 `DSH_PHONE_NO_TRANSPORT=1`（或插件配置 `injectTransport: false`）→ 桥接**原样透传**
+  工作台 HTML：不解压、不注入、不重压缩，`Content-Encoding`/`Content-Length` 保持上游值。
+- 代价：文件续传退化为 DSH 自带的上传路径（没有分块暂存/断点恢复），其余功能不受影响。
+- 回归用例覆盖「逐字节相同 + 头部不被改写」。
+
+### 还不能定的
+
+根因仍需要 **Android 17 / WebView 150** 真机。目前最可疑的不是注入本身（报告者 A/B 关掉注入
+现象不变），而是第 3 个脚本 `client-modules/client.js` 在该 WebView 上的执行失败，以及
+`/plugins/??…` 的 404 —— 这两点都要在同一设备上抓 `adb logcat` 的 `chromium` 行才能定位。
+本次没有为此改动 Java/原生代码：本机没有 JDK 与 Android SDK，改了也验证不了。
+
+## 五、#4（非局域网时 `*.ts.net` 解析失败）
+
+V1.2/V1.3 已在 `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100.100.100.100")`
+并 `addRoute("100.100.100.100", 32)`，报告者是 v1.1。本次未改动，建议在 v1.3+ 上由报告者复测。
+
+另外 `Discovery.candidates()` 的探测顺序是「域名优先、IP 兜底」，每个候选 12 秒超时；
+域名不可达时会先耗掉若干轮超时再落到 IP，观感上就是长时间「正在载入」。这不是错误，
+但如果后续要优化首连速度，可以从这里入手（属于 Java 侧，需要能编译的环境）。
+
+## 六、构建限制
+
+本次没有编译 APK：本机没有 JDK / Android SDK。Java 侧一行未改，改动只在
+`res/raw/mobile_ui.js`（运行时加载）与 PC 插件（纯 Node）。正式发版仍建议用
+`phone-app/build.bat` 完整打一次包，并在真机上跑一遍文中的验证要点。

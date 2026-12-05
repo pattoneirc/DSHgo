@@ -30,6 +30,11 @@ process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.messa
 
 const LISTEN_PORT = Number(process.env.DSH_PHONE_PORT) || 8124;
 const CLI_PORT = Number(process.env.DSH_PHONE_CLI_PORT) || 8090; // local `dsh web` instance - performs token exchange
+// Compatibility escape hatch (issue #5): serve the workbench HTML byte for
+// byte, without the transport script. Pages that never finish parsing behind a
+// blocking script on one WebView build can at least be diagnosed this way; the
+// cost is that resumable uploads fall back to DSH's own upload path.
+const TRANSPORT_INJECTION = process.env.DSH_PHONE_NO_TRANSPORT !== '1';
 const AUTHORITY = '127.0.0.1:4505'; // stable identity the app trusts (loopback)
 const DISCOVER = path.join(__dirname, 'find-app-port.ps1');
 const CLI_LOG = process.env.DSH_PHONE_CLI_LOG || require('path').join(require('os').homedir(), '.dsh', 'logs', 'dsh-web-serve.log');
@@ -313,7 +318,7 @@ function forward(req, res, targetPort, retried, sessionCookie, authRetried) {
         }
         headers['cache-control'] = 'no-store';
         // Install upload transport before any DSH plugin captures Worker.
-        if (req.method !== 'HEAD' && up.statusCode === 200 && ['','gzip','br','deflate'].includes(enc)) {
+        if (TRANSPORT_INJECTION && req.method !== 'HEAD' && up.statusCode === 200 && ['','gzip','br','deflate'].includes(enc)) {
           delete headers['content-length'];
           delete headers['content-encoding'];
           delete headers.etag;

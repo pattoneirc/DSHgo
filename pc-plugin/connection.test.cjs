@@ -11,7 +11,7 @@ const { once } = require('node:events');
 const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 
-function bridge() {
+function bridge(env = {}) {
   const file = path.join(__dirname, 'bridge/dsh-phone-proxy.cjs');
   const full = fs.readFileSync(file, 'utf8').replace(/\r\n/g,'\n');
   const boundary='\nhttp\n  .createServer';
@@ -20,7 +20,7 @@ function bridge() {
   const context = vm.createContext({
     require: require('node:module').createRequire(file), console, Buffer, setTimeout, clearTimeout,
     setInterval, clearInterval, URL, __dirname: path.dirname(file),
-    process: { env: {}, argv: [], on() {} },
+    process: { env: { ...env }, argv: [], on() {} },
   });
   vm.runInContext(source, context);
   return context;
@@ -331,4 +331,19 @@ test('an unresolvable upgrade closes the socket instead of looping', { timeout: 
   client.write('GET /api/remote.mux HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
   await once(client, 'close');
   assert.equal(b.counter.scans, 1, 'one re-discovery, never a retry loop');
+});
+
+test('compatibility mode serves the workbench HTML byte for byte', async t => {
+  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>测试原样</body></html>';
+  const gzipped = zlib.gzipSync(html);
+  const target = await listen(t, http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': gzipped.length });
+    res.end(gzipped);
+  }));
+  const b = bridge({ DSH_PHONE_NO_TRANSPORT: '1' });
+  const proxy = await listen(t, http.createServer((req, res) => b.forward(req, res, target, false)));
+  const res = await request(t, proxy, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(res.headers['content-encoding'], 'gzip', 'upstream encoding is untouched');
+  assert.equal(Number(res.headers['content-length']), gzipped.length, 'no re-encoding, no chunking');
+  assert.equal(zlib.gunzipSync(await body(res)).toString('utf8'), html, 'no transport script was injected');
 });

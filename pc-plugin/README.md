@@ -27,6 +27,20 @@ V1.2 的文件续传需要电脑端提供分块暂存、已确认偏移和最终
 - 运行时清理 30 分钟无活动暂存；异常退出的临时目录不保证自动回收。
 - 图片保持 DSH 原有图片消息协议，不能把分块续传视作所有图片问题已解决。
 
+## 兼容模式（issue #5）
+
+个别 WebView 版本会在解析工作台 HTML 时卡在某个脚本上（表现为一直「正在载入」）。
+如果确认是注入引起的，可以关掉 HTML 注入，让桥接原样透传工作台页面：
+
+```bat
+set DSH_PHONE_NO_TRANSPORT=1
+```
+
+或在该插件的配置里写 `injectTransport: false`。代价是**文件续传退化为 DSH 自带的上传路径**
+（不再有分块暂存和断点恢复），其余功能不受影响。改完重启桥接即可，不需要重装插件。
+
+V1.3 起不再强制注入 `COOP/COEP`；如需恢复跨源隔离可设 `DSH_PHONE_CROSS_ORIGIN_ISOLATION=1`。
+
 ## 首次安装
 
 先安装 [Tailscale](https://tailscale.com/) 并登录与手机相同的 tailnet，再双击 `install.bat`，完成后重启 dsh。

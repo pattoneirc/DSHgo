@@ -23,9 +23,12 @@
 //   serve        true   set false to manage `tailscale serve` yourself
 //   dshBin       "dsh"  path to the dsh CLI if it is not on PATH
 //   tailscaleBin "tailscale"  path to the tailscale CLI
+//   injectTransport true  install the resumable-upload transport into HTML;
+//                         false is the issue #5 compatibility mode (no injection)
 //
 // Env overrides (used by tests, always win over config):
 //   DSH_PHONE_BRIDGE_PORT / DSH_PHONE_CLI_PORT / DSH_PHONE_NO_SERVE
+//   DSH_PHONE_NO_TRANSPORT=1 disables the HTML transport injection
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openSync, closeSync, mkdirSync } from "node:fs";
@@ -66,6 +69,7 @@ export function apply(ctx, config = {}) {
     serve: process.env.DSH_PHONE_NO_SERVE ? false : config.serve !== false,
     dshBin: resolveDshBin(config.dshBin),
     tailscaleBin: String(config.tailscaleBin || "tailscale"),
+    injectTransport: config.injectTransport !== false,
   };
 
   const pkgDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -119,6 +123,7 @@ export function apply(ctx, config = {}) {
           ...process.env,
           DSH_PHONE_PORT: String(cfg.bridgePort),
           DSH_PHONE_CLI_PORT: String(cfg.cliPort),
+          ...(cfg.injectTransport ? {} : { DSH_PHONE_NO_TRANSPORT: "1" }),
           ...(process.env.DSH_PHONE_CLI_LOG ? { DSH_PHONE_CLI_LOG: process.env.DSH_PHONE_CLI_LOG } : {}),
         },
       });
