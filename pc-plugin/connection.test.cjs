@@ -394,3 +394,41 @@ test('compatibility mode serves the workbench HTML byte for byte', async t => {
   assert.equal(Number(res.headers['content-length']), gzipped.length, 'no re-encoding, no chunking');
   assert.equal(zlib.gunzipSync(await body(res)).toString('utf8'), html, 'no transport script was injected');
 });
+
+test('a 4000 close from the app reaches the browser client intact', { timeout: 8000 }, async t => {
+  // mobile_ui.js decides "DSH reconnected on its own" by close code 4000. That
+  // only works if the transparent upgrade proxy forwards the close frame's code
+  // and reason unchanged, so assert it with a real WebSocket client.
+  const { createHash } = require('node:crypto');
+  const upstream = http.createServer();
+  upstream.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    const accept = createHash('sha1')
+      .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+      'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+    const reason = Buffer.from('reconnect requested');
+    const payload = Buffer.alloc(2 + reason.length);
+    payload.writeUInt16BE(4000, 0);
+    reason.copy(payload, 2);
+    socket.write(Buffer.concat([Buffer.from([0x88, payload.length]), payload]));
+    // The WHATWG client fires close only after the TCP connection is gone.
+    setTimeout(() => socket.end(), 150);
+  });
+  const target = await listen(t, upstream);
+  const b = bridge();
+  const proxyServer = http.createServer();
+  proxyServer.on('upgrade', (req, socket, head) => b.proxyUpgrade(req, socket, head, target));
+  const proxy = await listen(t, proxyServer);
+
+  const ws = new WebSocket('ws://127.0.0.1:' + proxy + '/api/remote.mux');
+  t.after(() => { try { ws.close(); } catch {} });
+  const closed = await new Promise((resolve, reject) => {
+    ws.onclose = (event) => resolve({ code: event.code, reason: event.reason });
+    ws.onerror = () => reject(new Error('websocket error'));
+    setTimeout(() => reject(new Error('no close within 5s')), 5000).unref();
+  });
+  assert.equal(closed.code, 4000, 'close code survives the proxy');
+  assert.equal(closed.reason, 'reconnect requested', 'close reason survives the proxy');
+});
