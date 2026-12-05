@@ -10,8 +10,8 @@
 `pc-plugin/bridge/dsh-phone-proxy.cjs` 的 `handlePhoneRequest()` 只要发现请求没有 `dsh-auth-` cookie，
 就用 `autoLogin()` 回一个 `303` + `Set-Cookie: ...; SameSite=Lax`。
 
-`SameSite=Lax` 的 cookie 只在顶层导航时才由浏览器附带。严格沙箱 iframe
-（`sandbox="allow-scripts"`）是 **opaque origin**，它发出的每个请求都被算作跨站，于是：
+`SameSite=Lax` 的 cookie 只会随**同站**请求和顶层导航发出。当被嵌入的文档是
+**跨站**地址时（严格沙箱 iframe 只是一个典型场景），浏览器不会带上它，于是：
 
 1. iframe 请求不带 cookie → 桥接判定「未登录」→ 303 + 新 cookie
 2. 重定向后仍然不带 cookie → 再 303
@@ -72,7 +72,7 @@
 ### 本地回归（不需要手机和 Android SDK）
 
 ```bat
-:: 电脑插件：31 项
+:: 电脑插件：32 项（含 1 项真实浏览器端到端）
 cd pc-plugin && node --test
 
 :: 手机端：24 项（23 项注入脚本 + 1 项 Java 策略审计）
@@ -97,6 +97,14 @@ cd phone-app && node --test
 - `phone-app/mobile-ui.test.cjs`（+3 项）：`close(4000)` 不产生断网事件、1006 仍算断网、
   有活跃 mux 时不点重连按钮、流关闭后重连恢复。
 - `pc-plugin/connection.test.cjs`（+1 项）：`DSH_PHONE_NO_TRANSPORT=1` 时 HTML 逐字节透传、不被改写。
+- `pc-plugin/browser-session.test.cjs`（1 项，需要 Chromium 内核浏览器）：**真实浏览器端到端**——
+  起一个真的桥接子进程，页面在 `127.0.0.1` 上嵌一个指向 `localhost` 的 `sandbox="allow-scripts"`
+  iframe，断言 iframe 文档能加载且脚本执行。把 `DSH_PHONE_SESSION_FALLBACK` 关掉后该用例会失败，
+  说明它确实能区分修复前后。
+
+> 这里纠正一个认知：**同站的沙箱 iframe 不会丢 cookie**，所以第一版用同站 iframe 写的端到端测试，
+> 在关闭修复后依然通过。真正触发 #12 的是「跨站」——另一个 host，或经 `/__local/<port>/`
+> 从别的源加载的插件页。文档和测试都按这个来。
 
 ### 真机验证要点
 
