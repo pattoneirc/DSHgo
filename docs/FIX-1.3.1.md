@@ -319,12 +319,23 @@ dsh --profile web --no-open --port 0
    `DSH_HOME`。现在 `lib/index.js`、`bridge/dsh-phone-proxy.cjs`、`install.ps1` 都优先读
    `DSH_HOME`。
 
-### 已知限制
+### 多实例下的端口发现（已修）
 
-`bridge/find-app-port.ps1` 用进程名 + `desktop-host` 匹配，取第一个命中的进程。
-同机同时跑多个 dsh 实例时，可能扫到另一个实例的端口（本次隔离测试就出现了 `app port null`），
-随后靠 cookie 探测逐个排除。生产环境通常只有一个桌面实例，不受影响；
-如果以后要支持多实例，这里需要按 `DSH_HOME`/用户数据目录过滤。
+`bridge/find-app-port.ps1` 原来用「进程名 + `desktop-host`」匹配后 **只取第一个**命中的进程。
+问题是同一个命令行特征会命中好几个东西：桌面 App、插件自己拉起的 `dsh web` minter、
+另一个 profile 的实例。取错一个，桥接就会去探测别人的 web root，拿到 401，最后报
+`app port null`——隔离测试里连续两次复现。
+
+现在改为**收集所有匹配进程的监听端口**（netstat 只跑一次），去重排序后交给
+`scanAppPort()` 用 minted cookie 逐个探测，谁回 200 就用谁。实测两个实例并存时：
+
+```
+$ node bridge/find-app-port.ps1    # 旧：只返回其中一个
+18555                              # 新：两个候选都返回
+55102
+```
+
+单实例（正常桌面使用）输出不变。
 
 ## 九、模拟器实测（安装 / 启动）
 
