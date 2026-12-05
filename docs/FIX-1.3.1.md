@@ -114,6 +114,30 @@ cd phone-app && node --test
    修复后握手失败应显著减少，`/api/remote.mux` 不再每 1–8 秒被关闭。
 3. 两端都要更新：APK 覆盖安装 + 电脑重跑 `pc-plugin/install.bat` 并重启 dsh。
 
+### 对真实 dsh 0.2.2-rc.5 的验证（手工，可复现）
+
+其余用例都用假上游，只有这个脚本面对真的 dsh：
+
+```bat
+dsh --profile web --no-open --port 18443 > dsh-web.log 2>&1
+cd pc-plugin && node verify-real-dsh.cjs 18443 dsh-web.log
+```
+
+实测结果：
+
+| 检查 | 结果 |
+|---|---|
+| 顶层导航 | 303 + `SameSite=Lax` cookie（真 dsh 签发的） |
+| 带 cookie 取页面 | 200，41 163 字节真实工作台 HTML，注入生效 |
+| `/plugins/??` 组合包 | 该最小 profile 无插件，跳过 |
+| `/api/remote.mux` | **101，客户端回应 ping 后保持 15 秒无关闭**，收到 8 个 ping |
+
+最后一条对 #13 很关键：**桥接能双向转发控制帧**，mux 不会因为桥接自己断掉。
+报告里 1–8 秒就关的 socket 是客户端主动 `close(4000)`，与报告者抓到的帧一致。
+
+> 第一版验证用的裸客户端不回 pong，6 秒就被宿主踢了——这是 dsh 的设计（连续两个 2 秒
+> 心跳间隔没有活动就终止），不是桥接的缺陷。做这类对照时客户端必须正确回应心跳。
+
 ## 四、#5（Android 17 / WebView 150 卡在「正在载入」）
 
 ### 已确认的事实（来自报告附件）
