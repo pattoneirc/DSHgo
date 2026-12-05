@@ -125,9 +125,26 @@ cd phone-app && node --test mobile-ui.test.cjs
 ### 还不能定的
 
 根因仍需要 **Android 17 / WebView 150** 真机。目前最可疑的不是注入本身（报告者 A/B 关掉注入
-现象不变），而是第 3 个脚本 `client-modules/client.js` 在该 WebView 上的执行失败，以及
-`/plugins/??…` 的 404 —— 这两点都要在同一设备上抓 `adb logcat` 的 `chromium` 行才能定位。
-本次没有为此改动 Java/原生代码：本机没有 JDK 与 Android SDK，改了也验证不了。
+现象不变），而是第 3 个脚本 `client-modules/client.js` 在该 WebView 上的执行失败；
+
+关于那次 `/plugins/??…` 的 404，查了本机 dsh 的实现，语义是明确的（docs 原文）：
+「未知或被修改的资源列表、缺少 revision 及陈旧 revision 都返回 404」。
+也就是说 **404 不代表文件缺失，而是「浏览器手里的 revision 已经过期」**——
+典型场景是 index HTML 渲染完成之后、combo 脚本被请求之前，宿主侧的插件产物变了。
+报告里 RTT 是 2652 ms（走 DERP relay），13 个脚本串行下载足够跨过一次 revision 变更。
+
+更值得注意的是 App 侧的兜底时机：`MainActivity` 只有在 `__dshConnectionState()` 返回
+`loading` **且已超过 180 秒** 时才重启加载（`if ("loading".equals(s) && now - loadStart > 180000)`）。
+报告者「等了 1 分钟以上」正好落在这个窗口里 —— 页面已经 commit、boot 没成功，App 却要等 3 分钟
+才做任何事。这条是 Java 侧改动，需要能编译的环境和真机，本次没有动，但它是 #5 观感上
+「永远卡住」的直接原因之一。
+
+### 建议的下一步（需要设备）
+
+1. 在 WebView 150 上开 `adb logcat | grep -i chromium` 抓 `client-modules` 的失败原因；
+2. 在同一设备上确认 `/plugins/??…` 的 404 是否稳定复现（若稳定，就是 revision 过期，
+   需要 App 在 boot 失败时更早重载，而不是等 180 秒）；
+3. 用 `DSH_PHONE_NO_TRANSPORT=1` 做对照，可以快速排除注入这个变量。
 
 ## 五、#4（非局域网时 `*.ts.net` 解析失败）
 
