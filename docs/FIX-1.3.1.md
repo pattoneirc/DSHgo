@@ -155,8 +155,42 @@ V1.2/V1.3 已在 `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100
 域名不可达时会先耗掉若干轮超时再落到 IP，观感上就是长时间「正在载入」。这不是错误，
 但如果后续要优化首连速度，可以从这里入手（属于 Java 侧，需要能编译的环境）。
 
-## 六、构建限制
+## 六、工具链与可安装 APK
 
-本次没有编译 APK：本机没有 JDK / Android SDK。Java 侧一行未改，改动只在
-`res/raw/mobile_ui.js`（运行时加载）与 PC 插件（纯 Node）。正式发版仍建议用
-`phone-app/build.bat` 完整打一次包，并在真机上跑一遍文中的验证要点。
+### 已装好的工具链（在仓库外，不污染 git）
+
+| 组件 | 路径 | 版本 |
+|---|---|---|
+| JDK | `D:\软件开发\.dshgo-toolchain\jdk17` | Temurin 17.0.21.1+2 |
+| Android build-tools | `D:\软件开发\.dshgo-toolchain\sdk\build-tools\34.0.0` | aapt2 / zipalign / apksigner / d8 |
+| Android platform | `D:\软件开发\.dshgo-toolchain\sdk\platforms\android-34` | android.jar |
+| cmdline-tools | `D:\软件开发\.dshgo-toolchain\sdk\cmdline-tools\latest` | 12.0 |
+
+> `sdkmanager` 走不通：它的 Java 进程不读 `HTTP_PROXY`，连不上 dl.google.com 的仓库索引。
+> 上面的组件是用 curl 直接下载 Google 的官方 zip 再解压到 SDK 目录的，所以目录里没有
+> `source.properties`；只影响 `sdkmanager --list`，不影响 aapt2 / apksigner 使用。
+
+### 完整源码构建还差一样东西
+
+`phone-app/build.bat` 的 `[2/6]` 需要 `libtailscale.aar`。官方只发布 APK，没有预编译 AAR，
+要自己编：`tailscale-android` 的 `Makefile`（`gomobile bind -target android -androidapi 26
+-o android/libs/libtailscale.aar ./libtailscale`），需要 Go + gomobile + Android NDK
+（约 1 GB）。本次没有做，因为只改 JS 的话用不上。
+
+### 只改 JS 时的重打包路线（本次采用）
+
+App 是在运行时用 `getResources().openRawResource(R.raw.mobile_ui)` 读取并注入
+`mobile_ui.js` 的（`MainActivity.injectAdaptation`），所以只替换 APK 里的这一个条目就够：
+
+```bat
+python phone-app/repack-apk.py DSHgo-v1.3.apk out-unsigned.apk phone-app/res/raw/mobile_ui.js
+zipalign -f -p 4 out-unsigned.apk out-aligned.apk
+apksigner sign --ks dsh-test.keystore --out DSHRemote-fix-v1.3.apk out-aligned.apk
+```
+
+- 脚本会丢掉旧的 `META-INF/*`（v1 签名），保留 `resources.arsc` 和各图片的 stored 方式，
+  否则 Android 11+ 会拒绝安装或资源读取变慢。
+- 产物：`phone-app/build/DSHRemote-fix-v1.3.apk`（`build/` 已在 .gitignore 里）
+  sha256 `ca5515cb5e02bd22b765815334b9e12aac16599fe6363783968304169d2c4d20`
+- **签名和官方不同**，必须先 `adb uninstall com.dsh.remote` 再安装，App 内设置会重置。
+  正式发版请用 `build.bat` 自己生成 keystore 的完整构建，不要沿用这个测试签名。

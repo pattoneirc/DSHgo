@@ -285,6 +285,9 @@
   let dispatchingRecovery = false;
   let recoveryDispatched=false;
   let httpProblem="";
+  // Declared with the rest of the state: reconnectWorkbench() consults it and
+  // must not hit a temporal dead zone if the shell polls very early.
+  let latestSocket;
   const now = () => performance.now();
   const retrySelector = [
     'button[aria-label="连接异常，点击立即重连"]',
@@ -402,17 +405,18 @@
   // Observe only same-origin DSH streams, never inspector/third-party sockets
   // and never their payloads.
   const NativeWebSocket = window.WebSocket;
-  let latestSocket;
   // DSH closes the mux itself with code 4000 ("reconnect requested") right
   // before every scheduled retry, and 1000/1001/1005 are orderly shutdowns.
   // None of them proves the link is down: treating them as an outage made the
   // shell click "reconnect" again, which closed the fresh mux in turn (#13).
   const orderlyClose = code => code === 4000 || code === 1000 || code === 1001 || code === 1005;
-  const streamBusy = () => {
+  // A declaration, not a const: reconnectWorkbench() above calls it and must
+  // stay callable even if the shell polls before this point is reached.
+  function streamBusy() {
     if (!latestSocket) return false;
     const state = latestSocket.readyState;
     return state === 0 || state === 1;
-  };
+  }
   if (NativeWebSocket) window.WebSocket = new Proxy(NativeWebSocket, {
     construct(Target, args, NewTarget) {
       const socket = Reflect.construct(Target, args, NewTarget);
