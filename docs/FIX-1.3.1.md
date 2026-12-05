@@ -161,32 +161,43 @@ V1.2/V1.3 已在 `TailscaleVpnService.newBuilder()` 里显式 `addDnsServer("100
 
 | 组件 | 路径 | 版本 |
 |---|---|---|
-| JDK | `D:\软件开发\.dshgo-toolchain\jdk17` | Temurin 17.0.21.1+2 |
-| Android build-tools | `D:\软件开发\.dshgo-toolchain\sdk\build-tools\34.0.0` | aapt2 / zipalign / apksigner / d8 |
-| Android platform | `D:\软件开发\.dshgo-toolchain\sdk\platforms\android-34` | android.jar |
-| cmdline-tools | `D:\软件开发\.dshgo-toolchain\sdk\cmdline-tools\latest` | 12.0 |
+| JDK | `D:\dshgo-toolchain\jdk17` | Temurin 17.0.21.1+2 |
+| Android build-tools | `D:\dshgo-toolchain\sdk\build-tools\34.0.0` | aapt2 / zipalign / apksigner / d8 |
+| Android platform | `D:\dshgo-toolchain\sdk\platforms\android-34` | android.jar |
+| Android NDK | `D:\dshgo-toolchain\sdk\ndk\23.1.7779620` | r23b（Makefile 指定的那一版） |
+| Go | `D:\dshgo-toolchain\go` | 1.27.4 |
+| gomobile / gobind | `D:\dshgo-toolchain\gopath\bin` | latest |
+| tailscale-android | `D:\dshgo-toolchain\tailscale-android` | tag `1.104.4-t938213198-gb9d487fe6` |
+| libtailscale.aar | `D:\dshgo-toolchain\libtailscale.aar` | 32.7 MB，由上面这个 tag 编出 |
 
+> 工具链**不要放在中文路径下**：`aapt2` 用 ANSI 路径处理 `-I android.jar`，中文路径会
+> stat 失败（只 warning，但保险起见）。仓库路径也是同理，用 `subst X: D:\软件开发\DSHgo` 规避。
+>
 > `sdkmanager` 走不通：它的 Java 进程不读 `HTTP_PROXY`，连不上 dl.google.com 的仓库索引。
-> 上面的组件是用 curl 直接下载 Google 的官方 zip 再解压到 SDK 目录的，所以目录里没有
-> `source.properties`；只影响 `sdkmanager --list`，不影响 aapt2 / apksigner 使用。
+> 组件是用 curl 直接下载官方 zip（Google 慢时用腾讯/阿里镜像）再解压到 SDK 目录的，
+> 所以没有 `source.properties`；只影响 `sdkmanager --list`，不影响构建。
 
-### 完整源码构建
+### 完整源码构建（已跑通）
 
-`phone-app/build.bat` 的 `[2/6]` 需要 `libtailscale.aar`，官方只发 APK、没有预编译 AAR，
-所以要自己用 gomobile 编。完整配方（本次实测跑通）：
+`phone-app/build-env.bat`（已生成，gitignored）指向上面这套工具链，然后：
 
 ```bat
-git clone --depth 1 https://github.com/tailscale/tailscale-android.git
-cd tailscale-android
-git fetch --depth 1 origin tag 1.106.3-tcd47bbd27-gec244c7a1
-git checkout FETCH_HEAD
+subst X: D:\软件开发\DSHgo
+cd /d X:\phone-app
+build.bat
+```
+
+输出 `phone-app/build/DSHRemote.apk`：31.89 MB、versionCode 6、`arm64-v8a` + `armeabi-v7a`、
+用 `build.bat` 自己生成的 keystore 签名，sha256
+`97d55e9628d5cb4d7aad6054a45163fa09a6b9d4eacfaf790f853ff267bc4b52`。
+
+AAR 的编法（`tailscale-android` 目录下，环境见上表）：
+
+```bat
 gomobile bind -target android/arm64,android/arm -androidapi 26 ^
   -tags "not_tailscale_go ts_omit_cachenetmap" ^
   -o ..\libtailscale.aar ./libtailscale
 ```
-
-需要 `GOROOT`(Go 1.27.4)、`GOPATH`、`GOPROXY=https://goproxy.cn,direct`、`ANDROID_HOME`、
-`ANDROID_NDK_HOME=sdk\ndk\23.1.7779620`，以及 `golang.org/x/mobile/cmd/gomobile` + `gobind`。
 
 踩到的四个坑，复现时直接绕开：
 
@@ -202,10 +213,11 @@ gomobile bind -target android/arm64,android/arm -androidapi 26 ^
 4. **中文路径让 `aapt2` 打不开 `res` 目录**：用 `subst X: D:\软件开发\DSHgo` 后在 `X:\phone-app`
    里跑 `build.bat`。这是 aapt2 的 ANSI 路径处理问题，不是项目 bug。
 
-### 只改 JS 时的重打包路线（更轻，本次采用）
+### 只改 JS 时的重打包路线（可选，比完整构建快）
 
 App 是在运行时用 `getResources().openRawResource(R.raw.mobile_ui)` 读取并注入
-`mobile_ui.js` 的（`MainActivity.injectAdaptation`），所以只替换 APK 里的这一个条目就够：
+`mobile_ui.js` 的（`MainActivity.injectAdaptation`），所以只替换 APK 里的这一个条目就够，
+不用等 gomobile：
 
 ```bat
 python phone-app/repack-apk.py DSHgo-v1.3.apk out-unsigned.apk phone-app/res/raw/mobile_ui.js
@@ -215,7 +227,21 @@ apksigner sign --ks dsh-test.keystore --out DSHRemote-fix-v1.3.apk out-aligned.a
 
 - 脚本会丢掉旧的 `META-INF/*`（v1 签名），保留 `resources.arsc` 和各图片的 stored 方式，
   否则 Android 11+ 会拒绝安装或资源读取变慢。
-- 产物：`phone-app/build/DSHRemote-fix-v1.3.apk`（`build/` 已在 .gitignore 里）
-  sha256 `ca5515cb5e02bd22b765815334b9e12aac16599fe6363783968304169d2c4d20`
-- **签名和官方不同**，必须先 `adb uninstall com.dsh.remote` 再安装，App 内设置会重置。
-  正式发版请用 `build.bat` 自己生成 keystore 的完整构建，不要沿用这个测试签名。
+- 完整构建可用之后，这条路主要用于「只想换 `mobile_ui.js`、不想重编 AAR」的快速迭代。
+
+## 七、装到手机上验证
+
+```bat
+adb uninstall com.dsh.remote
+adb install phone-app\build\DSHRemote.apk
+```
+
+**为什么必须先卸载**：这个 APK 用 `build.bat` 自动生成的 keystore 签名，和官方 v1.3 不同，
+Android 不允许不同签名的包覆盖安装。卸载会清掉 App 内的 Tailscale 登录状态和设置，
+装好后需要重新登录一次。
+
+**模拟器注意**：官方 APK 和本构建都只带 `arm64-v8a` + `armeabi-v7a`（`build.bat` 会主动删掉
+x86/x86_64 的 so）。x86_64 的 AVD 会报 `INSTALL_FAILED_NO_MATCHING_ABIS`，要么用 arm64 镜像，
+要么直接上真机。
+
+装好后按第三节的「真机验证要点」走一遍即可。
