@@ -25,6 +25,8 @@ public final class Prefs {
     public static final String ACTIVE_SITE = "active_site"; // index into sites; 0 = DSH workbench
     public static final String SITE_POPUP = "site_popup";   // site mini-window switch (off by default)
     public static final String TUNNEL_MODE = "tunnel_mode";  // builtin | external (user's own VPN)
+    public static final String SERVERS = "servers_json";     // [{name,url}...] one per DSH machine
+    public static final String ACTIVE_SERVER = "active_server";
 
     // Empty by default: rely on 万能抓取 (auto-discovery) after login, or set
     // your own workbench URL in 设置 → 目标服务器.
@@ -77,5 +79,52 @@ public final class Prefs {
 
     public static void saveSites(Context c, org.json.JSONArray arr) {
         get(c).edit().putString(SITES, arr.toString()).apply();
+    }
+
+    // ---------------------------------------------------------- servers
+
+    /**
+     * One entry per DSH machine: [{name,url}]. Empty means "single server": the
+     * app then falls back to the classic 目标服务器 URL.
+     */
+    public static org.json.JSONArray getServers(Context c) {
+        try {
+            return new org.json.JSONArray(get(c).getString(SERVERS, "[]"));
+        } catch (Exception e) {
+            return new org.json.JSONArray();
+        }
+    }
+
+    public static void saveServers(Context c, org.json.JSONArray arr) {
+        get(c).edit().putString(SERVERS, arr.toString()).apply();
+    }
+
+    public static int activeServer(Context c) {
+        int n = getServers(c).length();
+        if (n == 0) return -1;
+        int index = get(c).getInt(ACTIVE_SERVER, 0);
+        return index < 0 || index >= n ? 0 : index;
+    }
+
+    public static String serverName(Context c, int index) {
+        org.json.JSONArray arr = getServers(c);
+        org.json.JSONObject o = arr.optJSONObject(index);
+        if (o == null) return "";
+        String name = o.optString("name", "");
+        return name.isEmpty() ? hostOf(o.optString("url", "")) : name;
+    }
+
+    /** URL of the active entry in the server list, or "" when there is none. */
+    public static String activeServerUrl(Context c) {
+        int index = activeServer(c);
+        if (index < 0) return "";
+        org.json.JSONObject o = getServers(c).optJSONObject(index);
+        return o == null ? "" : o.optString("url", "").trim();
+    }
+
+    /** The workbench URL the app should load right now. */
+    public static String targetUrl(Context c) {
+        String listed = activeServerUrl(c);
+        return listed.isEmpty() ? effectiveUrl(c) : listed;
     }
 }

@@ -96,6 +96,9 @@ public class SettingsActivity extends Activity {
         tapRow(content, "重新发现目标", "清除已发现的地址并重新扫描", new View.OnClickListener() {
             @Override public void onClick(View v) { rediscover(); }
         });
+        tapRow(content, "服务器（多台 DSH）", serversSummary(), new View.OnClickListener() {
+            @Override public void onClick(View v) { serverManager(); }
+        });
         tapRow(content, "站点管理", sitesSummary(), new View.OnClickListener() {
             @Override public void onClick(View v) { siteManager(); }
         });
@@ -585,6 +588,113 @@ public class SettingsActivity extends Activity {
                 })
             .setNegativeButton("取消", null)
             .show();
+    }
+
+    private String serversSummary() {
+        int n = Prefs.getServers(this).length();
+        if (n == 0) return "只有一台：直接用上面的目标服务器";
+        return n + " 台，当前：" + Prefs.serverName(this, Prefs.activeServer(this));
+    }
+
+    private void serverManager() {
+        final org.json.JSONArray arr = Prefs.getServers(this);
+        final java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            org.json.JSONObject o = arr.optJSONObject(i);
+            labels.add(o == null ? "?" : Prefs.serverName(this, i) + "\n" + o.optString("url", ""));
+        }
+        labels.add("＋ 添加服务器");
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("服务器")
+            .setItems(labels.toArray(new String[0]), new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int which) {
+                    if (which >= arr.length()) { editServer(-1); return; }
+                    serverActions(which);
+                }
+            })
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+
+    private void serverActions(final int index) {
+        String[] actions = { "设为当前", "编辑名称和地址", "删除" };
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle(Prefs.serverName(this, index))
+            .setItems(actions, new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int which) {
+                    if (which == 0) {
+                        Prefs.get(SettingsActivity.this).edit().putInt(Prefs.ACTIVE_SERVER, index).apply();
+                        recreate();
+                        toast("已切换到 " + Prefs.serverName(SettingsActivity.this, index));
+                    } else if (which == 1) {
+                        editServer(index);
+                    } else {
+                        deleteServer(index);
+                    }
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void editServer(final int index) {
+        final org.json.JSONArray arr = Prefs.getServers(this);
+        org.json.JSONObject existing = index >= 0 ? arr.optJSONObject(index) : null;
+
+        LinearLayout lay = new LinearLayout(this);
+        lay.setOrientation(LinearLayout.VERTICAL);
+        lay.setPadding(dp(24), dp(8), dp(24), 0);
+        final EditText name = new EditText(this);
+        name.setHint("名称，例如 客厅台式机");
+        name.setText(existing == null ? "" : existing.optString("name", ""));
+        final EditText url = new EditText(this);
+        url.setHint("https://exo.tailc502ee.ts.net/ 或 http://100.x.x.x:8124/");
+        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        url.setText(existing == null ? "" : existing.optString("url", ""));
+        lay.addView(name, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        lay.addView(url, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog(index >= 0 ? "编辑服务器" : "添加服务器", lay)
+            .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int w) {
+                    String n = name.getText().toString().trim();
+                    String u = url.getText().toString().trim();
+                    if (!u.isEmpty() && !u.startsWith("http")) u = "https://" + u;
+                    if (u.isEmpty()) { toast("地址不能为空"); return; }
+                    org.json.JSONObject entry = new org.json.JSONObject();
+                    try {
+                        entry.put("name", n.isEmpty() ? Prefs.hostOf(u) : n);
+                        entry.put("url", u);
+                    } catch (Exception ignored) {}
+                    org.json.JSONArray out = new org.json.JSONArray();
+                    for (int i = 0; i < arr.length(); i++) {
+                        if (index >= 0) out.put(i == index ? entry : arr.optJSONObject(i));
+                        else out.put(arr.optJSONObject(i));
+                    }
+                    if (index < 0) out.put(entry);
+                    Prefs.saveServers(SettingsActivity.this, out);
+                    int active = Prefs.get(SettingsActivity.this).getInt(Prefs.ACTIVE_SERVER, 0);
+                    if (index < 0) active = out.length() - 1;
+                    Prefs.get(SettingsActivity.this).edit().putInt(Prefs.ACTIVE_SERVER, Math.max(0, active)).apply();
+                    recreate();
+                    toast("已保存");
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void deleteServer(int index) {
+        org.json.JSONArray arr = Prefs.getServers(this);
+        org.json.JSONArray out = new org.json.JSONArray();
+        for (int i = 0; i < arr.length(); i++) if (i != index) out.put(arr.optJSONObject(i));
+        Prefs.saveServers(this, out);
+        int active = Prefs.get(this).getInt(Prefs.ACTIVE_SERVER, 0);
+        if (active >= out.length()) active = Math.max(0, out.length() - 1);
+        Prefs.get(this).edit().putInt(Prefs.ACTIVE_SERVER, active).apply();
+        recreate();
+        toast("已删除");
     }
 
     private void siteManager() {

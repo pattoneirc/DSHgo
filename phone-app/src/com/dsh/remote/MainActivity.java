@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
         // kill the black flash before content is up: the window itself follows the theme
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
         ThemePalette.applySystemBars(getWindow(), BG, BAR);
-        currentUrl = Prefs.effectiveUrl(this);
+        currentUrl = Prefs.targetUrl(this);
         if (!externalTunnel()) Tunnel.get(this).ensureEngine();
         LocalForwarder.start(Prefs.hostOf(currentUrl)); // loopback services ready as early as possible
         registerNetworkWatch();
@@ -234,13 +234,16 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
         titles.setPadding(dp(4), 0, 0, 0);
-        TextView appTitle = new TextView(this);
-        appTitle.setText("DSHgo");
-        appTitle.setTextColor(Color.WHITE);
-        appTitle.setTextSize(13);
-        appTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        appTitle.setPadding(dp(8), dp(5), dp(8), dp(5));
-        titles.addView(appTitle);
+        appTitleView = new TextView(this);
+        appTitleView.setText("DSHgo");
+        appTitleView.setTextColor(Color.WHITE);
+        appTitleView.setTextSize(13);
+        appTitleView.setTypeface(null, android.graphics.Typeface.BOLD);
+        appTitleView.setPadding(dp(8), dp(5), dp(8), dp(5));
+        appTitleView.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showServerPicker(); }
+        });
+        titles.addView(appTitleView);
         subtitleView = new TextView(this);
         subtitleView.setText("启动中…");
         subtitleView.setTextColor(DIM);
@@ -584,6 +587,65 @@ public class MainActivity extends Activity {
 
     private View sidebarBtn;
     private View globeBtn;
+    private TextView appTitleView;
+
+    /** Multi-machine: one entry per DSH box, switched from the top bar. */
+    private void updateServerTitle() {
+        if (appTitleView == null) return;
+        int count = Prefs.getServers(this).length();
+        if (count == 0) {
+            appTitleView.setText("DSHgo");
+            return;
+        }
+        String name = Prefs.serverName(this, Prefs.activeServer(this));
+        appTitleView.setText((name == null || name.isEmpty() ? "DSHgo" : name) + " ▾");
+    }
+
+    private void showServerPicker() {
+        final org.json.JSONArray servers = Prefs.getServers(this);
+        if (servers.length() == 0) {
+            startActivity(new Intent(this, SettingsActivity.class));
+            return;
+        }
+        final String[] labels = new String[servers.length() + 1];
+        for (int i = 0; i < servers.length(); i++) {
+            org.json.JSONObject o = servers.optJSONObject(i);
+            labels[i] = Prefs.serverName(this, i) + "\n" + (o == null ? "" : o.optString("url", ""));
+        }
+        labels[servers.length()] = "管理服务器…";
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("切换服务器")
+            .setItems(labels, new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int which) {
+                    if (which >= servers.length()) {
+                        startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                        return;
+                    }
+                    switchServer(which);
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    /** Point the main WebView at another DSH machine; server-side state is untouched. */
+    private void switchServer(int index) {
+        Prefs.get(this).edit().putInt(Prefs.ACTIVE_SERVER, index).apply();
+        updateServerTitle();
+        removeSitePopup();
+        pageEverLoaded = false;
+        pageLoadFailed = false;
+        pageLoading = false;
+        reconnectAt = 0;
+        lastConnectionState = "";
+        if (web != null) web.stopLoading();
+        currentUrl = Prefs.targetUrl(this);
+        if (web != null && currentUrl != null && !currentUrl.isEmpty()) {
+            pageLoading = true;
+            web.loadUrl(currentUrl);
+        }
+        schedulePoll();
+    }
 
     /**
      * External mode: the user's own VPN client (flclash with a Tailscale node,
@@ -1179,7 +1241,7 @@ public class MainActivity extends Activity {
 
         }
 
-        final String targetUrl = Prefs.effectiveUrl(this);
+        final String targetUrl = Prefs.targetUrl(this);
         if (external && (targetUrl == null || targetUrl.isEmpty())) {
             state = ST_CONNECTING;
             statusTitle.setText("外部 VPN 模式");
@@ -1236,7 +1298,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        currentUrl = Prefs.effectiveUrl(this);
+        currentUrl = Prefs.targetUrl(this);
         if (pageEverLoaded && !pageLoading) {
             // A temporary tunnel state must not make a loaded workbench fall
             // through into loadUrl(), losing its draft and live session.
@@ -1548,12 +1610,13 @@ public class MainActivity extends Activity {
         }
         applyWindowPrefs();
         applySiteSwitch();
+        updateServerTitle();
         if (web != null && pageEverLoaded) {
             web.evaluateJavascript("window.__dshNetworkChanged&&window.__dshNetworkChanged();"
                 + "window.__dshSetAutoSidebar&&window.__dshSetAutoSidebar("
                 + Prefs.get(this, Prefs.AUTO_SIDEBAR, true) + ")", null);
         }
-        String url = Prefs.effectiveUrl(this);
+        String url = Prefs.targetUrl(this);
         if (mainRoot != null && !url.equals(currentUrl) && pageEverLoaded) {
             currentUrl = url;
             pageLoadFailed = false;
