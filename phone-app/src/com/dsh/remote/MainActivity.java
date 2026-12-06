@@ -103,7 +103,6 @@ public class MainActivity extends Activity {
 
     private void requestReconnect() {
         reconnectAt = 0;
-        if ("zcode".equals(appMode)) zcodeLoadStarted = false;
         pageLoadFailed = false;
         pageLoading = false;
         pageEverLoaded = false;
@@ -224,7 +223,7 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(4), dp(3), dp(4), dp(3));
         sidebarBtn = iconButton(R.drawable.ic_menu, v -> {
-            if (web != null && "dsh".equals(appMode)) {
+            if (web != null) {
                 web.evaluateJavascript("window.__dshToggleSidebar&&window.__dshToggleSidebar()", null);
             }
         });
@@ -235,22 +234,13 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
         titles.setPadding(dp(4), 0, 0, 0);
-        LinearLayout switcher = new LinearLayout(this);
-        switcher.setOrientation(LinearLayout.HORIZONTAL);
-        switcher.setGravity(Gravity.CENTER_VERTICAL);
-        pillDsh = modePill("DSHgo");
-        pillZcode = modePill("ZCode go");
-        pillDsh.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { switchMode("dsh"); }
-        });
-        pillZcode.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { switchMode("zcode"); }
-        });
-        switcher.addView(pillDsh);
-        switcher.addView(pillZcode);
-        titles.addView(switcher);
-        appMode = Prefs.get(this).getString(Prefs.MODE, "dsh");
-        stylePills();
+        TextView appTitle = new TextView(this);
+        appTitle.setText("DSHgo");
+        appTitle.setTextColor(Color.WHITE);
+        appTitle.setTextSize(13);
+        appTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        appTitle.setPadding(dp(8), dp(5), dp(8), dp(5));
+        titles.addView(appTitle);
         subtitleView = new TextView(this);
         subtitleView.setText("启动中…");
         subtitleView.setTextColor(DIM);
@@ -431,10 +421,6 @@ public class MainActivity extends Activity {
         removeSitePopup();
         if (stack == null || url == null || url.isEmpty()) return;
 
-        // tailnet sites need the tunnel: leave ZCode (tunnel-off) mode first
-        boolean tailnet = url.contains(".ts.net");
-        if (tailnet && "zcode".equals(appMode)) switchMode("dsh");
-
         sitePopup = new FrameLayout(this);
         sitePopup.setBackgroundColor(0x8A000000);
         sitePopup.setOnClickListener(new View.OnClickListener() {
@@ -534,7 +520,7 @@ public class MainActivity extends Activity {
             if (names.isEmpty()) {
                 new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle("站点小窗")
-                    .setMessage("还没有站点。到设置 → 站点管理里添加本地页面或 ZCode 链接。")
+                    .setMessage("还没有站点。到设置 → 站点管理里添加本地页面或远程链接。")
                     .setPositiveButton("去设置", new android.content.DialogInterface.OnClickListener() {
                         @Override public void onClick(android.content.DialogInterface d, int which) {
                             startActivity(new Intent(MainActivity.this, SettingsActivity.class));
@@ -594,105 +580,16 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------- DSHgo / ZCode go modes
+    // ------------------------------------------------- app chrome
 
-    private String appMode = "dsh"; // dsh | zcode
-    private TextView pillDsh, pillZcode;
     private View sidebarBtn;
     private View globeBtn;
-    private boolean zcodeLoadStarted = false;
 
     /** Site mini-window is an optional power feature (default off). */
     private void applySiteSwitch() {
         if (globeBtn == null) return;
         boolean on = Prefs.get(this, Prefs.SITE_POPUP, false);
         globeBtn.setVisibility(on ? View.VISIBLE : View.GONE);
-    }
-
-    private TextView modePill(String label) {
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(12);
-        tv.setPadding(dp(8), dp(5), dp(8), dp(5));
-        tv.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(6);
-        tv.setLayoutParams(lp);
-        return tv;
-    }
-
-    private void stylePills() {
-        if (pillDsh == null || pillZcode == null) return;
-        boolean dsh = "dsh".equals(appMode);
-        if (sidebarBtn != null) sidebarBtn.setVisibility(dsh ? View.VISIBLE : View.GONE);
-        GradientDrawable on = new GradientDrawable();
-        on.setCornerRadius(dp(14));
-        on.setColor(ACCENT);
-        GradientDrawable off = new GradientDrawable();
-        off.setCornerRadius(dp(14));
-        off.setColor(0x00000000);
-        pillDsh.setBackground(dsh ? on : off);
-        pillDsh.setTextColor(dsh ? Color.WHITE : DIM);
-        pillZcode.setBackground(dsh ? off : on);
-        pillZcode.setTextColor(dsh ? DIM : Color.WHITE);
-    }
-
-    /**
-     * Mode switch: DSHgo runs through the tunnel, ZCode go is direct https and
-     * turns the tunnel OFF (no VPN permission theatre around a public site);
-     * switching back turns it ON again automatically.
-     */
-    private void switchMode(String mode) {
-        if (mode == null || mode.equals(appMode)) return;
-        finishFileChooser(null);
-        appMode = mode;
-        Prefs.get(this).edit().putString(Prefs.MODE, mode).apply();
-        stylePills();
-        removeSitePopup();
-        pageEverLoaded = false;
-        pageLoading = false;
-        if ("zcode".equals(mode)) {
-            String url = Prefs.get(this).getString(Prefs.ZCODE_URL, "");
-            currentUrl = url;
-            if (url == null || url.isEmpty()) {
-                stopTunnel(); // still drop the tunnel: user asked for ZCode mode
-                state = ST_CONNECTING;
-                statusTitle.setText("ZCode go");
-                statusSub.setText("还没有 ZCode 远程链接：设置 → ZCode 远程链接 里填入");
-                subtitleView.setText("ZCode 未配置");
-                overlay.setVisibility(View.VISIBLE);
-                actionBtn.setVisibility(View.GONE);
-                setDot(0xFFF5C542);
-                if (bootView != null) bootView.setStatus("ZCode go");
-            } else {
-                // Load FIRST (direct https works with or without the tunnel),
-                // then drop the tunnel after the session is established — killing
-                // it mid-handshake is what made the link "restart".
-                subtitleView.setText("ZCode 直连中");
-                if (bootView != null) bootView.setStatus("正在载入 ZCode…");
-                if (web != null) {
-                    zcodeLoadStarted = true; // poll() must not double-load this
-                    pageLoading = true;
-                    pageLoadFailed = false;
-                    web.stopLoading();
-                    web.loadUrl(url);
-                }
-                handler.postDelayed(new Runnable() {
-                    @Override public void run() {
-                        if ("zcode".equals(appMode)) stopTunnel();
-                    }
-                }, 3000);
-            }
-        } else {
-            subtitleView.setText("隧道连接中");
-            if (bootView != null) bootView.setStatus("正在建立加密隧道…");
-            currentUrl = Prefs.effectiveUrl(this);
-            zcodeLoadStarted = false;
-            serviceStartRequested = false; // re-arm the tunnel
-            schedulePoll();
-        }
-        schedulePoll();
     }
 
     private void stopTunnel() {
@@ -889,7 +786,7 @@ public class MainActivity extends Activity {
                     Diagnostics.event(MainActivity.this,17,1,request.isForMainFrame()?1:0);
                     return new android.webkit.WebResourceResponse("text/plain","UTF-8",403,"Blocked",java.util.Collections.emptyMap(),new java.io.ByteArrayInputStream("Use HTTPS for public servers".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                 }
-                if(!isLogin && "dsh".equals(appMode) && uri.getPath()!=null && uri.getPath().startsWith("/__dsh/android-skin/")
+                if(!isLogin && uri.getPath()!=null && uri.getPath().startsWith("/__dsh/android-skin/")
                     && uri.getAuthority()!=null && uri.getAuthority().equals(Uri.parse(currentUrl).getAuthority())){
                     String name=uri.getLastPathSegment();int res="mascot.png".equals(name)?R.drawable.ic_launcher:"happy.webp".equals(name)?R.drawable.fish_happy:"error.webp".equals(name)?R.drawable.fish_error:0;
                     if(res!=0)return new android.webkit.WebResourceResponse(name.endsWith("png")?"image/png":"image/webp",null,getResources().openRawResource(res));
@@ -903,9 +800,6 @@ public class MainActivity extends Activity {
                 String scheme = u.getScheme();
                 if(!EndpointPolicy.allowsCleartext(u.toString())){openExternally(u.toString());return true;}
                 if ("http".equals(scheme) || "https".equals(scheme)) {
-                    // ZCode mode: its SPA hops hosts during auth/session setup —
-                    // keep every hop inside the WebView or the session "restarts".
-                    if ("zcode".equals(appMode)) return false;
                     boolean sameHost = Prefs.hostOf(currentUrl).equals(u.getHost());
                     if (sameHost) return false;
                     if (Prefs.get(MainActivity.this, Prefs.EXT_LINKS, true)) {
@@ -1014,7 +908,7 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                // Sites (e.g. ZCode) open sessions via window.open. Denying it
+                // Sites open sessions via window.open. Denying it
                 // makes the page fall back to a full navigation — the visible
                 // "session restart" bug. Capture the target URL and load it in
                 // the same WebView instead.
@@ -1120,7 +1014,6 @@ public class MainActivity extends Activity {
     private long lastAdaptationAt;
 
     private void injectAdaptation() {
-        if ("zcode".equals(appMode)) return;
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastAdaptationAt < 250) return;
         lastAdaptationAt = now;
@@ -1168,27 +1061,6 @@ public class MainActivity extends Activity {
             && System.currentTimeMillis() - bootStartMs > 30000) {
             bootRevealed = true;
             removeBoot();
-        }
-        // ZCode go mode: direct https, no tunnel logic at all. The ZCode page
-        // owns its live session — poll() must NEVER reload it: its SPA navigates
-        // with pushState, and any URL-based reload re-enters the whole session.
-        // Only the very first load and failed-load recovery touch the WebView.
-        if ("zcode".equals(appMode)) {
-            String zu = Prefs.get(this).getString(Prefs.ZCODE_URL, "");
-            if (zu == null || zu.isEmpty()) return;
-            if (!zcodeLoadStarted) {
-                zcodeLoadStarted = true;
-                currentUrl = zu; // cold start: currentUrl still holds the DSH url
-                pageLoading = true;
-                pageLoadFailed = false;
-                web.loadUrl(zu);
-            } else if (pageLoadFailed && !pageLoading) {
-                if (!canReconnect()) return;
-                pageLoading = true;
-                pageLoadFailed = false;
-                web.loadUrl(currentUrl);
-            }
-            return;
         }
         final Tunnel tunnel = Tunnel.get(this);
 
@@ -1296,7 +1168,7 @@ public class MainActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
                                 discoveryRunning = false;
-                                if (destroyed || !"dsh".equals(appMode)) return;
+                                if (destroyed) return;
                                 Prefs.get(MainActivity.this).edit().putString(Prefs.DISCOVERED_URL, url).apply();
                                 currentUrl = url;
                                 statusSub.setText("已发现远程工作台，正在载入…");
@@ -1308,7 +1180,7 @@ public class MainActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override public void run() {
                                 discoveryRunning = false;
-                                if (destroyed || !"dsh".equals(appMode)) return;
+                                if (destroyed) return;
                                 lastDiscoveryFail = System.currentTimeMillis();
                                 statusSub.setText(reason + "，自动重试中…");
                             }
@@ -1521,7 +1393,7 @@ public class MainActivity extends Activity {
         if(web!=null)web.setBackgroundColor(BG);
         if(loginWeb!=null)loginWeb.setBackgroundColor(BG);
         if(actionBtn!=null&&actionBtn.getBackground() instanceof GradientDrawable)((GradientDrawable)actionBtn.getBackground()).setColor(ACCENT);
-        stylePills();updateStateArt();applyFishChrome();applyWindowPrefs();
+        updateStateArt();applyFishChrome();applyWindowPrefs();
         if(web!=null)web.evaluateJavascript("window.__dshFishSkin="+"fish".equals(appliedTheme)+";window.__dshSetSkin&&window.__dshSetSkin(window.__dshFishSkin)",null);
     }
     private void recolor(View view,int oldText,int oldDim){
@@ -1631,13 +1503,13 @@ public class MainActivity extends Activity {
         }
         applyWindowPrefs();
         applySiteSwitch();
-        if (web != null && pageEverLoaded && "dsh".equals(appMode)) {
+        if (web != null && pageEverLoaded) {
             web.evaluateJavascript("window.__dshNetworkChanged&&window.__dshNetworkChanged();"
                 + "window.__dshSetAutoSidebar&&window.__dshSetAutoSidebar("
                 + Prefs.get(this, Prefs.AUTO_SIDEBAR, true) + ")", null);
         }
         String url = Prefs.effectiveUrl(this);
-        if (mainRoot != null && "dsh".equals(appMode) && !url.equals(currentUrl) && pageEverLoaded) {
+        if (mainRoot != null && !url.equals(currentUrl) && pageEverLoaded) {
             currentUrl = url;
             pageLoadFailed = false;
             web.loadUrl(currentUrl);

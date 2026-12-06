@@ -23,8 +23,6 @@ public final class Prefs {
     public static final String ORIENTATION = "orientation"; // smart|portrait|landscape|system
     public static final String SITES = "sites_json";        // [{name,url}...] multi-site aggregation
     public static final String ACTIVE_SITE = "active_site"; // index into sites; 0 = DSH workbench
-    public static final String ZCODE_URL = "zcode_url";     // ZCode remote link (direct https, no tunnel)
-    public static final String MODE = "app_mode";           // dsh | zcode
     public static final String SITE_POPUP = "site_popup";   // site mini-window switch (off by default)
 
     // Empty by default: rely on 万能抓取 (auto-discovery) after login, or set

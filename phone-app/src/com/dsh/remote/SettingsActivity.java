@@ -101,9 +101,6 @@ public class SettingsActivity extends Activity {
         });
         switchRow(content, "站点小窗", "顶栏地球图标：弹窗查看本地页面/监控面板（默认关闭）",
             Prefs.get(this, Prefs.SITE_POPUP, false), Prefs.SITE_POPUP);
-        tapRow(content, "ZCode 远程链接", zcodeSummary(), new View.OnClickListener() {
-            @Override public void onClick(View v) { editZcodeUrl(); }
-        });
         switchRow(content, "启动时自动加载", "打开 App 后自动连接并载入工作台",
             Prefs.get(this, Prefs.AUTO_LOAD, true), Prefs.AUTO_LOAD);
         tapRow(content, "连接诊断", "检测隧道、目标可达性与延迟", new View.OnClickListener() {
@@ -551,41 +548,6 @@ public class SettingsActivity extends Activity {
     private String sitesSummary() {
         int n = Prefs.getSites(this).length();
         return n == 0 ? "添加本地/远程网站（本地页面等），顶栏地球图标弹窗打开" : "已添加 " + n + " 个站点";
-    }
-
-    private String zcodeSummary() {
-        String u = Prefs.get(this).getString(Prefs.ZCODE_URL, "");
-        return (u == null || u.isEmpty()) ? "顶栏 ZCode go 直连使用（无需隧道）" : u;
-    }
-
-    private void editZcodeUrl() {
-        LinearLayout lay = new LinearLayout(this);
-        lay.setOrientation(LinearLayout.VERTICAL);
-        lay.setPadding(dp(24), dp(8), dp(24), 0);
-        final EditText url = new EditText(this);
-        url.setHint("https://zcode.z.ai/remote/v4?sid=…");
-        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        url.setText(Prefs.get(this).getString(Prefs.ZCODE_URL, ""));
-        lay.addView(url, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        dialog("ZCode 远程链接", lay)
-            .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
-                @Override public void onClick(android.content.DialogInterface d, int w) {
-                    String u = url.getText().toString().trim();
-                    if (!u.isEmpty() && !u.startsWith("http")) u = "https://" + u;
-                    Prefs.get(SettingsActivity.this).edit().putString(Prefs.ZCODE_URL, u).apply();
-                    recreate();
-                    toast(u.isEmpty() ? "已清空" : "已保存，顶栏 ZCode go 直连");
-                }
-            })
-            .setNeutralButton("清空", new android.content.DialogInterface.OnClickListener() {
-                @Override public void onClick(android.content.DialogInterface d, int w) {
-                    Prefs.get(SettingsActivity.this).edit().putString(Prefs.ZCODE_URL, "").apply();
-                    recreate();
-                    toast("已清空");
-                }
-            })
-            .setNegativeButton("取消", null)
-            .show();
     }
 
     private void siteManager() {
