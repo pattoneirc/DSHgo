@@ -47,6 +47,10 @@ const transportScript = fs.readFileSync(path.join(__dirname, 'transport.js'));
 // client module that fails to load only shows up as a degraded page; this turns
 // those failures into a log file next to the bridge's own logs.
 const diagScript = fs.readFileSync(path.join(__dirname, 'diag.js'));
+// ES2023/ES2024 shims. The workbench client targets a newer Chromium than the
+// WebView of many Android phones; without these a plugin's apply() throws and the
+// slot silently renders nothing.
+const polyfillScript = fs.readFileSync(path.join(__dirname, 'polyfill.js'));
 const DIAG_LOG = path.join(
   process.env.DSH_HOME || path.join(require('os').homedir(), '.dsh'),
   'logs', 'phone-page-diag.jsonl');
@@ -56,6 +60,11 @@ function transportRoute(req, res) {
   if (req.url.split('?')[0] === '/__dsh/transport.js') {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
     res.end(transportScript);
+    return true;
+  }
+  if (req.url.split('?')[0] === '/__dsh/polyfill.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(polyfillScript);
     return true;
   }
   if (req.url.split('?')[0] === '/__dsh/diag.js') {
@@ -87,7 +96,7 @@ function transportRoute(req, res) {
 function injectTransport() {
   let prefix = Buffer.alloc(0);
   let injected = false;
-  const tag = '<script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>';
+  const tag = '<script src="/__dsh/polyfill.js"></script><script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>';
   return new Transform({
     transform(chunk, encoding, callback) {
       if (injected) return callback(null, chunk);

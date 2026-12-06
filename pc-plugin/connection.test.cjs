@@ -1,4 +1,4 @@
-// Run with: node --test connection.test.cjs
+﻿// Run with: node --test connection.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -100,7 +100,7 @@ test('gzip sends incremental data and preserves JSON content', { timeout: 4000 }
 });
 
 test('compressed HTML installs transport before DSH boot and is never cached', async t => {
-  const html = '<!doctype html><html><head><meta charset="utf-8"><script src="/boot.js"></script></head><body>娴嬭瘯椤甸潰</body></html>';
+  const html = '<!doctype html><html><head><meta charset="utf-8"><script src="/boot.js"></script></head><body>濞村鐦い鐢告桨</body></html>';
   const target = await listen(t, http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', etag: 'old-tag', 'cache-control': 'max-age=3600' });
     res.end(zlib.gzipSync(html));
@@ -109,7 +109,7 @@ test('compressed HTML installs transport before DSH boot and is never cached', a
   const proxy = await listen(t, http.createServer((req, res) => b.forward(req, res, target, false)));
   const res = await request(t, proxy, { headers: { 'accept-encoding': 'gzip' } });
   const output = zlib.gunzipSync(await body(res)).toString('utf8');
-  assert.equal(output, html.replace('<head>', '<head><script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>'));
+  assert.equal(output, html.replace('<head>', '<head><script src="/__dsh/polyfill.js"></script><script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>'));
   assert.equal(res.headers['cache-control'], 'no-store');
   assert.equal(res.headers.etag, undefined);
   assert.equal(res.headers['cross-origin-embedder-policy'],undefined);
@@ -381,7 +381,7 @@ test('an unresolvable upgrade closes the socket instead of looping', { timeout: 
 });
 
 test('compatibility mode serves the workbench HTML byte for byte', async t => {
-  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>测试原样</body></html>';
+  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>娴嬭瘯鍘熸牱</body></html>';
   const gzipped = zlib.gzipSync(html);
   const target = await listen(t, http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip', 'content-length': gzipped.length });
