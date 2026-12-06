@@ -293,8 +293,19 @@ public class MainActivity extends Activity {
         topBar.setVisibility(View.GONE);
         mainRoot.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
 
-        web = new WebView(this);
-        setupWeb(web, false);
+        serverTabs = new LinearLayout(this);
+        serverTabs.setOrientation(LinearLayout.HORIZONTAL);
+        serverTabs.setGravity(Gravity.CENTER_VERTICAL);
+        serverTabs.setPadding(dp(8), 0, dp(8), 0);
+        tabScroll = new android.widget.HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setVisibility(View.GONE);
+        tabScroll.addView(serverTabs, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mainRoot.addView(tabScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+
+        webHost = new FrameLayout(this);
+        web = createServerWeb(Prefs.targetUrl(this));
 
         overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
@@ -373,7 +384,7 @@ public class MainActivity extends Activity {
 
         FrameLayout stack = new FrameLayout(this);
         this.stack = stack;
-        stack.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stack.addView(webHost, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         stack.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         stack.addView(loginLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         mainRoot.addView(stack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -588,6 +599,97 @@ public class MainActivity extends Activity {
     private View sidebarBtn;
     private View globeBtn;
     private TextView appTitleView;
+    private FrameLayout webHost;
+    private LinearLayout serverTabs;
+    private android.widget.HorizontalScrollView tabScroll;
+    /** One live WebView per DSH machine, keyed by its URL: switching never reloads. */
+    private final java.util.LinkedHashMap<String, WebView> serverViews = new java.util.LinkedHashMap<>();
+
+    private static String viewKey(String url) {
+        return url == null ? "" : url.trim();
+    }
+
+    private WebView createServerWeb(String url) {
+        WebView view = new WebView(this);
+        setupWeb(view, false);
+        if (web == null) web = view; // the first view drives the app state
+        if (webHost != null) {
+            webHost.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        serverViews.put(viewKey(url), view);
+        if (url != null && !url.isEmpty()) view.loadUrl(url);
+        return view;
+    }
+
+    private String serverUrlAt(int index) {
+        org.json.JSONObject entry = Prefs.getServers(this).optJSONObject(index);
+        return entry == null ? "" : entry.optString("url", "").trim();
+    }
+
+    /** Show the WebView for server #index; every other one keeps running in the background. */
+    private void activateServer(int index) {
+        String url = serverUrlAt(index);
+        if (url.isEmpty()) return;
+        WebView target = serverViews.get(viewKey(url));
+        boolean fresh = target == null;
+        if (fresh) target = createServerWeb(url);
+        for (WebView view : serverViews.values()) {
+            view.setVisibility(view == target ? View.VISIBLE : View.GONE);
+        }
+        web = target;
+        Prefs.get(this).edit().putInt(Prefs.ACTIVE_SERVER, index).apply();
+        currentUrl = url;
+        lastConnectionState = "";
+        removeSitePopup();
+        if (fresh) {
+            pageEverLoaded = false;
+            pageLoading = true;
+            pageLoadFailed = false;
+        } else {
+            // Already mounted: it kept its own page, sockets and scroll position.
+            pageEverLoaded = true;
+            pageLoading = false;
+            pageLoadFailed = false;
+            state = ST_READY;
+            overlay.setVisibility(View.GONE);
+            actionBtn.setVisibility(View.GONE);
+            subtitleView.setText("已连接");
+            setDot(0xFF3DDC84);
+        }
+        updateServerTitle();
+        updateServerTabs();
+        schedulePoll();
+    }
+
+    private void updateServerTabs() {
+        if (serverTabs == null) return;
+        serverTabs.removeAllViews();
+        int count = Prefs.getServers(this).length();
+        if (tabScroll != null) tabScroll.setVisibility(count > 1 ? View.VISIBLE : View.GONE);
+        if (count <= 1) return;
+        int active = Prefs.activeServer(this);
+        for (int i = 0; i < count; i++) {
+            TextView tab = new TextView(this);
+            tab.setText(Prefs.serverName(this, i));
+            tab.setTextSize(12);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(12), dp(6), dp(12), dp(6));
+            GradientDrawable background = new GradientDrawable();
+            background.setCornerRadius(dp(14));
+            background.setColor(i == active ? ACCENT : 0x00000000);
+            tab.setBackground(background);
+            tab.setTextColor(i == active ? Color.WHITE : DIM);
+            final int index = i;
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { activateServer(index); }
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.rightMargin = dp(6);
+            serverTabs.addView(tab, params);
+        }
+    }
 
     /** Multi-machine: one entry per DSH box, switched from the top bar. */
     private void updateServerTitle() {
@@ -630,21 +732,7 @@ public class MainActivity extends Activity {
 
     /** Point the main WebView at another DSH machine; server-side state is untouched. */
     private void switchServer(int index) {
-        Prefs.get(this).edit().putInt(Prefs.ACTIVE_SERVER, index).apply();
-        updateServerTitle();
-        removeSitePopup();
-        pageEverLoaded = false;
-        pageLoadFailed = false;
-        pageLoading = false;
-        reconnectAt = 0;
-        lastConnectionState = "";
-        if (web != null) web.stopLoading();
-        currentUrl = Prefs.targetUrl(this);
-        if (web != null && currentUrl != null && !currentUrl.isEmpty()) {
-            pageLoading = true;
-            web.loadUrl(currentUrl);
-        }
-        schedulePoll();
+        activateServer(index);
     }
 
     /**
@@ -901,17 +989,17 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
-                if (!isLogin && !destroyed) injectAdaptation();
+                if (!isLogin && !destroyed && view == web) injectAdaptation();
             }
 
             @Override
             public void onLoadResource(WebView view, String url) {
-                if (!isLogin && !destroyed && !pageLoadFailed) injectAdaptation();
+                if (!isLogin && !destroyed && !pageLoadFailed && view == web) injectAdaptation();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (isLogin || destroyed) return;
+                if (isLogin || destroyed || view != web) return;
                 final int generation = pageGeneration;
                 view.evaluateJavascript("document.documentURI.indexOf('chrome-error:')===0",
                     new android.webkit.ValueCallback<String>() {
@@ -937,7 +1025,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req, android.webkit.WebResourceError err) {
-                if (!isLogin && !destroyed && req.isForMainFrame()) {
+                if (!isLogin && !destroyed && view == web && req.isForMainFrame()) {
                     Diagnostics.event(MainActivity.this,4,err.getErrorCode(),0);
                     pageLoadFailed = true;
                     pageEverLoaded = false;
@@ -952,7 +1040,7 @@ public class MainActivity extends Activity {
                 String path=req.getUrl().getPath();
                 int category=path!=null&&path.startsWith("/plugins/")?1:path!=null&&path.startsWith("/assets/")?2:0;
                 if(category!=0||req.isForMainFrame())Diagnostics.event(MainActivity.this,18,response.getStatusCode(),category);
-                if (!isLogin && !destroyed && req.isForMainFrame() && response.getStatusCode() >= 500) {
+                if (!isLogin && !destroyed && view == web && req.isForMainFrame() && response.getStatusCode() >= 500) {
                     pageLoadFailed = true;
                     pageEverLoaded = false;
                     pageLoading = false;
@@ -1608,9 +1696,11 @@ public class MainActivity extends Activity {
             web.onResume();
             applyWebPrefs(web);
         }
+        for (WebView view : serverViews.values()) view.onResume();
         applyWindowPrefs();
         applySiteSwitch();
         updateServerTitle();
+        updateServerTabs();
         if (web != null && pageEverLoaded) {
             web.evaluateJavascript("window.__dshNetworkChanged&&window.__dshNetworkChanged();"
                 + "window.__dshSetAutoSidebar&&window.__dshSetAutoSidebar("
@@ -1630,6 +1720,7 @@ public class MainActivity extends Activity {
         super.onPause();
         resumed = false;
         if (web != null) web.onPause();
+        for (WebView view : serverViews.values()) view.onPause();
         handler.removeCallbacks(ticker);
     }
 
