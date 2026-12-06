@@ -234,16 +234,11 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
         titles.setPadding(dp(4), 0, 0, 0);
-        appTitleView = new TextView(this);
-        appTitleView.setText("DSHgo");
-        appTitleView.setTextColor(Color.WHITE);
-        appTitleView.setTextSize(13);
-        appTitleView.setTypeface(null, android.graphics.Typeface.BOLD);
-        appTitleView.setPadding(dp(8), dp(5), dp(8), dp(5));
-        appTitleView.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showServerPicker(); }
-        });
-        titles.addView(appTitleView);
+        titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titles.addView(titleRow);
+        updateServerTitle();
         subtitleView = new TextView(this);
         subtitleView.setText("启动中…");
         subtitleView.setTextColor(DIM);
@@ -292,17 +287,6 @@ public class MainActivity extends Activity {
         topBar.setMax(100);
         topBar.setVisibility(View.GONE);
         mainRoot.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
-
-        serverTabs = new LinearLayout(this);
-        serverTabs.setOrientation(LinearLayout.HORIZONTAL);
-        serverTabs.setGravity(Gravity.CENTER_VERTICAL);
-        serverTabs.setPadding(dp(8), 0, dp(8), 0);
-        tabScroll = new android.widget.HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        tabScroll.setVisibility(View.GONE);
-        tabScroll.addView(serverTabs, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        mainRoot.addView(tabScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
 
         webHost = new FrameLayout(this);
         web = createServerWeb(Prefs.targetUrl(this));
@@ -598,10 +582,8 @@ public class MainActivity extends Activity {
 
     private View sidebarBtn;
     private View globeBtn;
-    private TextView appTitleView;
+    private LinearLayout titleRow;
     private FrameLayout webHost;
-    private LinearLayout serverTabs;
-    private android.widget.HorizontalScrollView tabScroll;
     /** One live WebView per DSH machine, keyed by its URL: switching never reloads. */
     private final java.util.LinkedHashMap<String, WebView> serverViews = new java.util.LinkedHashMap<>();
 
@@ -658,49 +640,64 @@ public class MainActivity extends Activity {
             setDot(0xFF3DDC84);
         }
         updateServerTitle();
-        updateServerTabs();
         schedulePoll();
     }
 
-    private void updateServerTabs() {
-        if (serverTabs == null) return;
-        serverTabs.removeAllViews();
+    /** Multi-machine: the title line itself is the device switcher. */
+    private void updateServerTitle() {
+        if (titleRow == null) return;
+        titleRow.removeAllViews();
         int count = Prefs.getServers(this).length();
-        if (tabScroll != null) tabScroll.setVisibility(count > 1 ? View.VISIBLE : View.GONE);
-        if (count <= 1) return;
-        int active = Prefs.activeServer(this);
-        for (int i = 0; i < count; i++) {
-            TextView tab = new TextView(this);
-            tab.setText(Prefs.serverName(this, i));
-            tab.setTextSize(12);
-            tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(12), dp(6), dp(12), dp(6));
-            GradientDrawable background = new GradientDrawable();
-            background.setCornerRadius(dp(14));
-            background.setColor(i == active ? ACCENT : 0x00000000);
-            tab.setBackground(background);
-            tab.setTextColor(i == active ? Color.WHITE : DIM);
-            final int index = i;
-            tab.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { activateServer(index); }
+        if (count <= 1) {
+            TextView label = new TextView(this);
+            label.setText(count == 1 ? Prefs.serverName(this, 0) : "DSHgo");
+            label.setTextColor(Color.WHITE);
+            label.setTextSize(13);
+            label.setTypeface(null, android.graphics.Typeface.BOLD);
+            label.setPadding(dp(8), dp(5), dp(8), dp(5));
+            label.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showServerPicker(); }
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            params.rightMargin = dp(6);
-            serverTabs.addView(tab, params);
+            titleRow.addView(label);
+            return;
+        }
+        int active = Prefs.activeServer(this);
+        int shown = Math.min(count, 3);
+        for (int i = 0; i < shown; i++) titleRow.addView(serverChip(i, i == active));
+        if (count > shown) {
+            TextView more = serverChip(-1, false);
+            more.setText("…");
+            more.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { showServerPicker(); }
+            });
+            titleRow.addView(more);
         }
     }
 
-    /** Multi-machine: one entry per DSH box, switched from the top bar. */
-    private void updateServerTitle() {
-        if (appTitleView == null) return;
-        int count = Prefs.getServers(this).length();
-        if (count == 0) {
-            appTitleView.setText("DSHgo");
-            return;
+    /** One tap switches; the active chip is filled, the others are dim. */
+    private TextView serverChip(final int index, boolean active) {
+        TextView chip = new TextView(this);
+        if (index >= 0) chip.setText(Prefs.serverName(this, index));
+        chip.setTextSize(12);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        GradientDrawable background = new GradientDrawable();
+        background.setCornerRadius(dp(12));
+        background.setColor(active ? ACCENT : 0x00000000);
+        chip.setBackground(background);
+        chip.setTextColor(active ? Color.WHITE : DIM);
+        if (index >= 0) {
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (index != Prefs.activeServer(MainActivity.this)) activateServer(index);
+                }
+            });
         }
-        String name = Prefs.serverName(this, Prefs.activeServer(this));
-        appTitleView.setText((name == null || name.isEmpty() ? "DSHgo" : name) + " ▾");
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.rightMargin = dp(4);
+        chip.setLayoutParams(params);
+        return chip;
     }
 
     private void showServerPicker() {
@@ -1700,7 +1697,6 @@ public class MainActivity extends Activity {
         applyWindowPrefs();
         applySiteSwitch();
         updateServerTitle();
-        updateServerTabs();
         if (web != null && pageEverLoaded) {
             web.evaluateJavascript("window.__dshNetworkChanged&&window.__dshNetworkChanged();"
                 + "window.__dshSetAutoSidebar&&window.__dshSetAutoSidebar("
