@@ -109,7 +109,7 @@ test('compressed HTML installs transport before DSH boot and is never cached', a
   const proxy = await listen(t, http.createServer((req, res) => b.forward(req, res, target, false)));
   const res = await request(t, proxy, { headers: { 'accept-encoding': 'gzip' } });
   const output = zlib.gunzipSync(await body(res)).toString('utf8');
-  assert.equal(output, html.replace('<head>', '<head><script src="/__dsh/transport.js"></script>'));
+  assert.equal(output, html.replace('<head>', '<head><script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>'));
   assert.equal(res.headers['cache-control'], 'no-store');
   assert.equal(res.headers.etag, undefined);
   assert.equal(res.headers['cross-origin-embedder-policy'],undefined);
@@ -431,4 +431,27 @@ test('a 4000 close from the app reaches the browser client intact', { timeout: 8
   });
   assert.equal(closed.code, 4000, 'close code survives the proxy');
   assert.equal(closed.reason, 'reconnect requested', 'close reason survives the proxy');
+});
+
+test('page errors from the phone are collected into a diag log', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-diag-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const b = bridge({ DSH_HOME: home });
+  const proxy = await listen(t, vm.runInContext('http.createServer(handlePhoneRequest)', b));
+
+  const payload = JSON.stringify({ kind: 'error', detail: { msg: 'client-modules boom' }, t: 1 });
+  const res = await request(t, proxy, {
+    method: 'POST', path: '/__dsh/diag', body: payload,
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.equal(res.statusCode, 204);
+
+  const file = path.join(home, 'logs/phone-page-diag.jsonl');
+  assert.ok(fs.existsSync(file), 'diag log written under DSH_HOME');
+  assert.match(fs.readFileSync(file, 'utf8'), /client-modules boom/);
+
+  // The collector itself must be served to the page.
+  const script = await request(t, proxy, { path: '/__dsh/diag.js' });
+  assert.equal(script.statusCode, 200);
+  assert.match((await body(script)).toString('utf8'), /unhandledrejection/);
 });

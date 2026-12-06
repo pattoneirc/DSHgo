@@ -43,11 +43,38 @@ let appPort = Number(process.argv[2]) || null;
 const { createUploads } = require('./resumable-upload.cjs');
 const uploads = createUploads({ getPort: () => appPort, rewriteHeaders });
 const transportScript = fs.readFileSync(path.join(__dirname, 'transport.js'));
+// Page-side error collector. The phone's WebView gives no console access, so a
+// client module that fails to load only shows up as a degraded page; this turns
+// those failures into a log file next to the bridge's own logs.
+const diagScript = fs.readFileSync(path.join(__dirname, 'diag.js'));
+const DIAG_LOG = path.join(
+  process.env.DSH_HOME || path.join(require('os').homedir(), '.dsh'),
+  'logs', 'phone-page-diag.jsonl');
+const DIAG_MAX_BYTES = 512 * 1024;
 
 function transportRoute(req, res) {
   if (req.url.split('?')[0] === '/__dsh/transport.js') {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
     res.end(transportScript);
+    return true;
+  }
+  if (req.url.split('?')[0] === '/__dsh/diag.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(diagScript);
+    return true;
+  }
+  if (req.url.split('?')[0] === '/__dsh/diag' && req.method === 'POST') {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => { size += chunk.length; if (size <= 65536) chunks.push(chunk); });
+    req.on('end', () => {
+      try {
+        fs.mkdirSync(path.dirname(DIAG_LOG), { recursive: true });
+        try { if (fs.statSync(DIAG_LOG).size > DIAG_MAX_BYTES) fs.renameSync(DIAG_LOG, DIAG_LOG + '.1'); } catch (e) {}
+        fs.appendFileSync(DIAG_LOG, Buffer.concat(chunks).toString('utf8').slice(0, 8000) + '\n');
+      } catch (e) {}
+      if (!res.writableEnded) { res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); }
+    });
     return true;
   }
   if (/^\/__dsh\/uploads(?:\/|\?|$)/.test(req.url)) {
@@ -60,7 +87,7 @@ function transportRoute(req, res) {
 function injectTransport() {
   let prefix = Buffer.alloc(0);
   let injected = false;
-  const tag = '<script src="/__dsh/transport.js"></script>';
+  const tag = '<script src="/__dsh/diag.js"></script><script src="/__dsh/transport.js"></script>';
   return new Transform({
     transform(chunk, encoding, callback) {
       if (injected) return callback(null, chunk);

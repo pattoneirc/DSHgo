@@ -1,4 +1,4 @@
-﻿// Run with: node --test session.test.cjs
+// Run with: node --test session.test.cjs
 //
 // Regression cover for the sandboxed-iframe login loop (issue #12): a request
 // that can never carry the SameSite=Lax login cookie must be proxied with the
@@ -51,7 +51,9 @@ async function body(res) {
 
 // The bridge prepends its upload transport to every text/html document; these
 // tests are about which request reached the app, not about that injection.
-const strip = (text) => text.replace('<script src="/__dsh/transport.js"></script>', '');
+const strip = (text) => text
+  .replace('<script src="/__dsh/diag.js"></script>', '')
+  .replace('<script src="/__dsh/transport.js"></script>', '');
 
 // Upstream app: only answers 200 to a request carrying the accepted cookie.
 // `seen` records exactly which cookie arrived, so a test can prove the bridge
