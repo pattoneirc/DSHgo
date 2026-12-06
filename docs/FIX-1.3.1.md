@@ -397,3 +397,91 @@ x86_64 AVD 要想跑，只能依赖系统自带的 arm 转译（本机这台有�
 - 手机重装后 tailnet 里多了一个新节点（`xiaomi-12s-1`），旧的 `xiaomi-12s` 变为 offline；
   这是重装 App 重建设备密钥的正常现象。
 
+
+## 十一、真机问题：WebView 内核过低导致 UI 静默崩溃
+
+**这是本次排查里最值得记的一条**：不是桥接的 bug，也不是 DSH 的 bug，而是手机端
+WebView 内核版本太低，客户端代码用了它没有的 API，异常被 React 的 slot 边界吞掉，
+界面就"什么都没有"。
+
+### 症状
+
+在同一台 Xiaomi 12S（Android 13、WebView **104.0.5112.97**）上：
+
+- 「对话」页只能看到用户自己的消息和文件改动卡片，**助手回复的正文完全不显示**
+- 切到其它会话同样看不到内容
+- 图片预览（对话里的附件卡片、文件树里的图片）显示「**文件资源服务不可用**」
+- 但「轨迹」标签页一切正常，工具名、参数、输出都在
+
+### 根因
+
+DSH 的 web 客户端按较新的 Chromium 编写，用到了这些 API：
+
+| API | 最低 Chrome | WebView 104 |
+|---|---|---|
+| `Array.prototype.toSorted` / `toReversed` / `toSpliced` / `.with()` | 110 | ✗ |
+| `Object.groupBy` / `Map.groupBy` | 117 | ✗ |
+| `Promise.withResolvers` | 119 | ✗ |
+| `Iterator` helpers | 122 | ✗ |
+
+缺失时插件的 `apply()` 直接抛 `TypeError`，例如：
+
+```
+slot entry crashed in 'conversation.input.model':
+TypeError: groups.toSorted is not a function
+    at orderModelProviders (.../dsh-api-gateway/client.js)
+```
+
+React 的 slot 错误边界只打日志、不冒泡，所以界面只是**少了一块**，没有任何崩溃迹象。
+助手正文的渲染和 `dsh-resource://file/` 资源提供者的注册都栽在同一类错误上，
+这就是「正文看不到」和「图片预览不可用」的同一个根因。
+
+### 定位手段
+
+桥接新增的页面收集器（`bridge/diag.js`，注入在 DSH 启动之前）把这类错误写进
+`$DSH_HOME/logs/phone-page-diag.jsonl`：
+
+- 脚本/资源加载失败、运行时异常、未处理的 Promise 拒绝、`console.error/warn`
+- 每页最多 400 条，文件 512 KiB 滚动一次
+- 另带一个预览探针，记录 `data-textpreview-url`，用于确认资源地址本身是否合法
+
+实测抓到的那条 `toSorted` 异常就是从这份日志里来的。升级内核后再看：
+
+```
+[page] scripts=16 boot=True Chrome/160.0.8195.6
+[preview] state=text
+          url=dsh-resource://file/session/session-2485d5fd-.../即梦测试/宋志远_四视图_v1.png
+```
+
+地址是规范的（中文路径已正确百分号编码），所以和文件名无关。
+
+### 两条修复路径
+
+**一、升级 WebView 内核（治本，已在本机验证）**
+
+这台机器上恰好预装了 Google 的 beta/dev WebView 包，只是没装到所有用户，补齐后即可切换：
+
+```bat
+adb shell pm install-existing --user 999 com.google.android.webview.beta
+adb shell cmd webviewupdate set-webview-implementation com.google.android.webview.beta
+adb shell dumpsys webviewupdate | findstr "Current WebView"
+:: 回滚
+adb shell cmd webviewupdate set-webview-implementation com.google.android.webview
+```
+
+切换后内核从 104 变成 **160.0.8195.6**，正文、图片预览、跨会话渲染全部正常。
+
+一般用户更该走应用商店更新「Android System WebView」/Chrome；国产机型通常随
+系统更新或应用商店推送。**DSHgo 实际要求 WebView ≥ 105，建议 120 以上。**
+
+**二、桥接侧 polyfill（缓解，已内置）**
+
+`bridge/polyfill.js` 在 DSH 启动前注入，按特性检测补齐上表里的 API；现代浏览器上
+全部跳过，不影响别人。实测在 WebView 104 上**恢复了助手正文的渲染**，但图片预览
+仍然不可用——说明还有别的缺口没被覆盖。所以 polyfill 只能算兼容层，不能替代升级内核。
+
+### 给上游的建议
+
+README 里应明确写出「WebView ≥ 105」的要求，并在客户端启动时检测 UA 里的
+Chromium 版本，低于阈值直接给一条可读的提示，而不是让界面静默缺块。
+

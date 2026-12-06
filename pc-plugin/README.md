@@ -11,6 +11,15 @@ DSHgo 的电脑端桥接插件。负责把手机请求交给电脑上运行的 d
 - 新增兼容开关 `DSH_PHONE_NO_TRANSPORT=1`（或配置 `injectTransport: false`）（对应 issue #5 的反馈诉求）。
 - 安装脚本现在会把插件**选进** `dsh.profile.bundles`：dsh 0.2.2 只组合该列表里的包，
   只写依赖不会加载（实测确认）。同时支持 `DSH_HOME`，不再硬编码 `~/.dsh`。
+- 陈旧登录 cookie 不再把 dsh 的 401 纯文本甩到手机上：文档请求遇 401 会重签一次并 303 回来。
+- 新增 `bridge/polyfill.js`：在 DSH 启动前补齐 `toSorted` / `Promise.withResolvers` /
+  `Object.groupBy` / `Iterator` helpers 等新 API，救回**旧 WebView** 上被静默吞掉的 UI。
+- 新增 `bridge/diag.js`：把手机页面的加载失败、异常、未处理拒绝和 `console.error/warn`
+  写进 `$DSH_HOME/logs/phone-page-diag.jsonl`，排查「手机端什么都看不到」时先看它。
+
+> **手机端要求 WebView ≥ 105（建议 120+）**。低于此版本时客户端会因缺少新 API 抛异常、
+> 被 React 的 slot 边界吞掉，表现为「助手正文不显示」「图片预览报文件资源服务不可用」。
+> 实测把内核从 104 切到 160 后一切正常；切换与回滚命令见 `docs/FIX-1.3.1.md` 第十一节。
 
 ## 安装（dsh 0.2.x）
 

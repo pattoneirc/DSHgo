@@ -22,7 +22,19 @@
   `dsh-auth-` cookie 会被桥接原样转发，dsh 于是回一段 `dsh web authentication required` 纯文本，
   手机界面就卡在那句话上。现在文档类请求遇到 401 会重签一次 cookie 并 303 回来，用一个标记
   cookie 保证最多只弹一次，真登不上时仍原样返回 401。
-- 回归：电脑插件 34 项（新增 7 项会话/鉴权、3 项 WS 端口重发现、1 项兼容模式、2 项安装脚本、1 项真实浏览器端到端、1 项 close code 透传、1 项陈旧 cookie），
+- 修复旧 WebView 内核下的静默崩坏：DSH 客户端用到 `Array.prototype.toSorted`（Chrome 110）、
+  `Promise.withResolvers`（119）、`Object.groupBy`（117）、`Iterator` helpers（122）等 API，在
+  WebView 104 上插件的 `apply()` 直接抛异常、被 React 的 slot 边界吞掉，表现为「助手正文完全不
+  显示」和「图片预览报文件资源服务不可用」。桥接现在在 DSH 启动前注入 `bridge/polyfill.js`
+  （按特性检测补齐上述 API，现代浏览器上全部跳过），实测恢复了正文渲染。
+- 新增页面诊断：`bridge/diag.js` 在 DSH 启动前注入，把脚本/资源加载失败、运行时异常、
+  未处理的 Promise 拒绝、`console.error/warn` 和预览面板的资源地址写进
+  `$DSH_HOME/logs/phone-page-diag.jsonl`（每页最多 400 条、512 KiB 滚动一次）。上面的
+  `toSorted` 异常就是靠它抓到的。
+- 文档补充真机结论：**DSHgo 实际要求 WebView ≥ 105（建议 120+）**。本机把内核从 104 切到
+  160.0.8195.6 后，正文、图片预览、跨会话渲染全部正常；切换与回滚命令见
+  `docs/FIX-1.3.1.md` 第十一节。
+- 回归：电脑插件 35 项（新增 7 项会话/鉴权、3 项 WS 端口重发现、1 项兼容模式、2 项安装脚本、1 项真实浏览器端到端、1 项 close code 透传、1 项陈旧 cookie、1 项页面诊断），
   手机端 UI 23 项（新增 3 项重连回环）。
 
 ## V1.3 — 2026-10-30
