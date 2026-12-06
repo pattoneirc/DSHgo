@@ -89,6 +89,30 @@
     });
   });
 
+  // Which request made the workbench report "电脑工作台服务异常"? The client
+  // classifies a recent 5xx as a server fault, so name the URL instead of leaving
+  // a vague status behind.
+  if (typeof window.fetch === 'function' && !window.__dshDiagFetch) {
+    window.__dshDiagFetch = true;
+    var originalFetch = window.fetch;
+    window.fetch = function () {
+      var request = arguments[0];
+      var promise = originalFetch.apply(this, arguments);
+      try {
+        promise.then(function (response) {
+          if (response && response.status >= 500) {
+            post('http', {
+              status: response.status,
+              url: clip((response.url || (request && request.url) || String(request)), 300),
+            });
+          }
+          return response;
+        }, function () {});
+      } catch (e) {}
+      return promise;
+    };
+  }
+
   ['error', 'warn'].forEach(function (level) {
     var original = console[level];
     console[level] = function () {
