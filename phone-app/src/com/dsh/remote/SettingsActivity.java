@@ -529,6 +529,11 @@ public class SettingsActivity extends Activity {
     }
 
     private String targetSummary() {
+        // A configured server list wins over this row; say so instead of showing a
+        // URL the app no longer uses.
+        if (Prefs.getServers(this).length() > 0) {
+            return "已被上面的服务器列表接管（当前：" + Prefs.serverName(this, Prefs.activeServer(this)) + "）";
+        }
         String mode = Prefs.get(this).getString(Prefs.TARGET_MODE, "auto");
         if ("manual".equals(mode)) return "手动：" + Prefs.serverUrl(this);
         String found = Prefs.get(this).getString(Prefs.DISCOVERED_URL, "");

@@ -644,6 +644,27 @@ public class MainActivity extends Activity {
     }
 
     /** Multi-machine: the title line itself is the device switcher. */
+    /** Drop views whose machine is no longer configured, so add/delete cycles do not leak. */
+    private void pruneServerViews() {
+        if (serverViews.isEmpty()) return;
+        org.json.JSONArray servers = Prefs.getServers(this);
+        java.util.HashSet<String> alive = new java.util.HashSet<>();
+        for (int i = 0; i < servers.length(); i++) {
+            org.json.JSONObject entry = servers.optJSONObject(i);
+            if (entry != null) alive.add(viewKey(entry.optString("url", "")));
+        }
+        if (alive.isEmpty()) alive.add(viewKey(Prefs.targetUrl(this)));
+        java.util.Iterator<java.util.Map.Entry<String, WebView>> iterator = serverViews.entrySet().iterator();
+        while (iterator.hasNext()) {
+            java.util.Map.Entry<String, WebView> entry = iterator.next();
+            if (alive.contains(entry.getKey()) || entry.getValue() == web) continue;
+            WebView stale = entry.getValue();
+            iterator.remove();
+            if (webHost != null) webHost.removeView(stale);
+            stale.destroy();
+        }
+    }
+
     private void updateServerTitle() {
         if (titleRow == null) return;
         titleRow.removeAllViews();
@@ -1691,11 +1712,14 @@ public class MainActivity extends Activity {
         if (appliedTheme != null && !appliedTheme.equals(t)) applyLiveTheme();
         if (web != null) {
             web.onResume();
-            applyWebPrefs(web);
         }
-        for (WebView view : serverViews.values()) view.onResume();
+        for (WebView view : serverViews.values()) {
+            view.onResume();
+            applyWebPrefs(view);
+        }
         applyWindowPrefs();
         applySiteSwitch();
+        pruneServerViews();
         updateServerTitle();
         if (web != null && pageEverLoaded) {
             web.evaluateJavascript("window.__dshNetworkChanged&&window.__dshNetworkChanged();"
@@ -1704,9 +1728,17 @@ public class MainActivity extends Activity {
         }
         String url = Prefs.targetUrl(this);
         if (mainRoot != null && !url.equals(currentUrl) && pageEverLoaded) {
-            currentUrl = url;
-            pageLoadFailed = false;
-            web.loadUrl(currentUrl);
+            // With a server list the change came from the phone's settings (a new
+            // current machine, an edited URL, a deletion): show *that* machine's
+            // view instead of pushing its URL into whatever view is displayed.
+            int active = Prefs.activeServer(this);
+            if (active >= 0) {
+                activateServer(active);
+            } else {
+                currentUrl = url;
+                pageLoadFailed = false;
+                web.loadUrl(currentUrl);
+            }
         }
         schedulePoll();
     }
@@ -1733,7 +1765,9 @@ public class MainActivity extends Activity {
         }
         removeSitePopup();
         super.onDestroy();
-        if (web != null) web.destroy();
+        for (WebView view : serverViews.values()) view.destroy();
+        serverViews.clear();
+        if (web != null && web.getParent() == null) web.destroy();
         if (loginWeb != null) loginWeb.destroy();
     }
 

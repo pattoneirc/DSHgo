@@ -138,19 +138,8 @@
       ua: clip(navigator.userAgent, 200),
     });
     warnOldChromium();
-    var lastBody = '';
-    var bodyTicks = 0;
-    var bodyTimer = setInterval(function () {
-      if (++bodyTicks > 240) { clearInterval(bodyTimer); return; }
-      try {
-        var text = (document.body && document.body.innerText || '').replace(/\s+/g, ' ').trim();
-        // Report only when the visible text changes meaningfully.
-        var head = text.slice(0, 200);
-        if (head === lastBody) return;
-        lastBody = head;
-        post('body', { length: text.length, sample: clip(text, 1200) });
-      } catch (e) {}
-    }, 5000);
+    // No body-text sampling: it used to log a 1200-char slice of the page, which
+    // is conversation content. Errors and HTTP failures are enough to diagnose.
     // The document preview reports "文件资源服务不可用" when the resource
     // address resolved to no provider. Its frame carries both the state and the
     // address, which is the only place the client reveals what it asked for.
