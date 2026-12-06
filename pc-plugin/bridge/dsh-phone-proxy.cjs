@@ -203,7 +203,9 @@ async function autoLogin(req, res) {
   try {
     const pair = await mintCookie();
     res.writeHead(303, {
-      'set-cookie': pair + COOKIE_ATTRS,
+      // The second cookie marks "already bounced once": if the freshly minted
+      // cookie is rejected too, the 401 is passed through instead of looping.
+      'set-cookie': [pair + COOKIE_ATTRS, 'dsh-phone-auth=1; Path=/; Max-Age=60; SameSite=Lax'],
       // Re-issue the exact URL: './' truncates the path for any nested document
       // and would land the user back on a directory listing.
       location: req && req.url ? req.url : './',
@@ -279,6 +281,18 @@ function forward(req, res, targetPort, retried, sessionCookie, authRetried) {
       up.on('aborted', () => res.destroy());
       const headers0 = { ...up.headers };
       const type0 = String(headers0['content-type'] || '');
+      // A stale client cookie (dsh restarted with a new signing secret, or the
+      // phone was re-pointed at another workbench) must not surface dsh's raw
+      // "dsh web authentication required" text in the WebView. Treat a rejected
+      // document cookie as a fresh visit: re-mint and redirect once. The marker
+      // cookie bounds it to one bounce per minute.
+      const rejectedDocument = canRetry && up.statusCode === 401 && !sessionCookie && !authRetried
+        && (isTopLevelNavigation(req) || String(req.headers['sec-fetch-dest'] || '') === 'iframe');
+      const bounced = /(?:^|;\s*)dsh-phone-auth=1(?:;|$)/.test(String(req.headers.cookie || ''));
+      if (rejectedDocument && !bounced) {
+        up.resume();
+        if (!res.destroyed) return autoLogin(req, res);
+      }
       // A 401 JSON from the wrong web root (another listener of the app) looks
       // identical to a real auth failure to the phone. Re-discover the right
       // root once before surfacing it.

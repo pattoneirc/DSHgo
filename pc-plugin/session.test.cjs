@@ -193,3 +193,40 @@ test('DSH_PHONE_SESSION_FALLBACK=0 restores the strict redirect-only behaviour',
   });
   assert.equal(post.statusCode, 401);
 });
+
+test('a stale document cookie is re-issued instead of surfacing dsh 401 text', async t => {
+  const app = http.createServer((req, res) => {
+    const cookie = String(req.headers.cookie || '');
+    const good = /dsh-auth-good=1/.test(cookie);
+    if (!good) {
+      res.writeHead(401, { 'content-type': 'text/plain' });
+      return res.end('dsh web authentication required; reopen the URL printed by dsh web.');
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><body>workbench</body>');
+  });
+  const appPort = await listen(t, app);
+  const b = bridge();
+  vm.runInContext('mintCookie = async () => "dsh-auth-good=1";', b);
+  vm.runInContext('appPort = ' + appPort + ';', b);
+  vm.runInContext('discoverAppPort = async () => ' + appPort + ';', b);
+  const proxy = await listen(t, vm.runInContext('http.createServer(handlePhoneRequest)', b));
+
+  // The phone still carries a cookie from an older workbench: dsh answers 401.
+  const stale = await request(t, proxy, {
+    path: '/',
+    headers: { cookie: 'dsh-auth-stale=1', 'sec-fetch-dest': 'document', accept: 'text/html' },
+  });
+  assert.equal(stale.statusCode, 303, 'a rejected document cookie bounces through autoLogin');
+  const setCookie = [].concat(stale.headers['set-cookie'] || []).join(' | ');
+  assert.match(setCookie, /dsh-auth-good=1/, 'a fresh cookie is issued');
+  assert.match(setCookie, /dsh-phone-auth=1/, 'the bounce marker is set');
+
+  // Second attempt carries the marker: the 401 is passed through, never looped.
+  const again = await request(t, proxy, {
+    path: '/',
+    headers: { cookie: 'dsh-auth-stale=1; dsh-phone-auth=1', 'sec-fetch-dest': 'document', accept: 'text/html' },
+  });
+  assert.equal(again.statusCode, 401);
+  assert.match(await body(again), /authentication required/);
+});
