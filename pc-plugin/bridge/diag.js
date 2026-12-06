@@ -27,6 +27,44 @@
     return text.length > limit ? text.slice(0, limit) : text;
   }
 
+  // The workbench client needs Array.prototype.toSorted (Chromium 110),
+  // Object.groupBy (117) and Promise.withResolvers (119). Below that a plugin's
+  // apply() throws and React's slot boundary swallows it, so the page silently
+  // loses whole panels; say so instead of letting the user guess.
+  var MIN_CHROMIUM = 120;
+  function chromiumMajor() {
+    var match = /Chrome\/(\d+)/.exec(navigator.userAgent || '');
+    return match === null ? 0 : parseInt(match[1], 10);
+  }
+  function warnOldChromium() {
+    var version = chromiumMajor();
+    post('version', { chromium: version, minimum: MIN_CHROMIUM });
+    if (version === 0 || version >= MIN_CHROMIUM) return;
+    try {
+      if (sessionStorage.getItem('dsh-webview-warned') === '1') return;
+      var bar = document.createElement('div');
+      bar.setAttribute('data-dsh-webview-warning', '');
+      bar.setAttribute('role', 'status');
+      bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;'
+        + 'padding:10px 44px 10px 12px;font:13px/1.5 system-ui,-apple-system,sans-serif;'
+        + 'color:#fff;background:#8a4b00;box-shadow:0 2px 10px #0006;';
+      bar.textContent = '当前 WebView 内核 Chromium ' + version + '，低于 DSHgo 要求的 '
+        + MIN_CHROMIUM + '，界面可能缺少内容。请更新「Android System WebView」后重新打开。';
+      var close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '×';
+      close.setAttribute('aria-label', '关闭提示');
+      close.style.cssText = 'position:absolute;right:4px;top:2px;background:transparent;border:0;'
+        + 'color:#fff;font-size:20px;line-height:1;padding:6px 10px;';
+      close.onclick = function () {
+        try { sessionStorage.setItem('dsh-webview-warned', '1'); } catch (e) {}
+        if (bar.parentNode) bar.parentNode.removeChild(bar);
+      };
+      bar.appendChild(close);
+      document.body.appendChild(bar);
+    } catch (e) {}
+  }
+
   addEventListener('error', function (event) {
     var target = event.target;
     if (target && target !== window && target.tagName) {
@@ -75,6 +113,7 @@
       boot: typeof window.__DSH_BOOT__ !== 'undefined',
       ua: clip(navigator.userAgent, 200),
     });
+    warnOldChromium();
     var lastBody = '';
     var bodyTicks = 0;
     var bodyTimer = setInterval(function () {
