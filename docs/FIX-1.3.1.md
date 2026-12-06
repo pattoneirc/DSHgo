@@ -422,7 +422,10 @@ DSH 的 web 客户端按较新的 Chromium 编写，用到了这些 API：
 | `Array.prototype.toSorted` / `toReversed` / `toSpliced` / `.with()` | 110 | ✗ |
 | `Object.groupBy` / `Map.groupBy` | 117 | ✗ |
 | `Promise.withResolvers` | 119 | ✗ |
-| `Iterator` helpers | 122 | ✗ |
+
+**实际门槛取三者最高的 119，对外按 Chromium ≥ 120 要求即可。** 早先以为 `Iterator` helpers
+（122）也用到了，复查网关源码后确认那 11 处都只是 `[Symbol.asyncIterator]()`，不是 ES2025 的
+Iterator helpers，所以 120 足够。
 
 缺失时插件的 `apply()` 直接抛 `TypeError`，例如：
 
@@ -457,22 +460,42 @@ React 的 slot 错误边界只打日志、不冒泡，所以界面只是**少了
 
 ### 两条修复路径
 
-**一、升级 WebView 内核（治本，已在本机验证）**
+**一、升级 WebView 内核（治本，已在本机完成）**
 
-这台机器上恰好预装了 Google 的 beta/dev WebView 包，只是没装到所有用户，补齐后即可切换：
+最终落地的配置是**稳定版 158.0.8127.92**，不是 beta：
 
 ```bat
-adb shell pm install-existing --user 999 com.google.android.webview.beta
-adb shell cmd webviewupdate set-webview-implementation com.google.android.webview.beta
-adb shell dumpsys webviewupdate | findstr "Current WebView"
-:: 回滚
+:: 1) 装官方稳定版（arm64-v8a，Google 签名，可直接覆盖 104）
+adb install -r webview-158.0.8127.92.apk
+:: 2) 切换提供者
 adb shell cmd webviewupdate set-webview-implementation com.google.android.webview
+:: 3) 清掉多余的 beta / dev 包
+adb shell pm uninstall com.google.android.webview.beta
+adb shell pm uninstall com.google.android.webview.dev
 ```
 
-切换后内核从 104 变成 **160.0.8195.6**，正文、图片预览、跨会话渲染全部正常。
+踩到的坑：
+
+- MIUI 会拦下 `adb install`，报 `INSTALL_FAILED_USER_RESTRICTED`。**锁屏时必定失败**，
+  先 `adb shell input keyevent KEYCODE_WAKEUP` 并 `svc power stayon true` 再装即可；
+  本机 `settings get secure adb_install_need_confirm` 已经是 0，不用改。
+- APK 必须带 **arm64-v8a** 的原生库（`aapt2 dump badging` 里 `native-code: 'arm64-v8a'`），
+  否则装上去也起不来。
+- 中途曾临时切到机器上预装的 beta 160 验证可行性，确认有效后再换的稳定版；
+  beta/dev 已卸载，现在系统里只剩一个 WebView 包。
+
+升级后（`dumpsys webviewupdate`）：
+
+```
+Current WebView package (name, version): (com.google.android.webview, 158.0.8127.92)
+Valid package com.google.android.webview (158.0.8127.92, targetSdkVersion 36) is installed/enabled for all users
+```
+
+正文、图片预览、跨会话渲染、模型选择器全部正常。顺带确认：之前崩掉的
+`conversation.input.model` slot 恢复后，输入框上方能正常显示「DeepSeek V4.1 Flash Max」。
 
 一般用户更该走应用商店更新「Android System WebView」/Chrome；国产机型通常随
-系统更新或应用商店推送。**DSHgo 实际要求 WebView ≥ 105，建议 120 以上。**
+系统更新或应用商店推送。**DSHgo 实际要求 Chromium ≥ 120。**
 
 **二、桥接侧 polyfill（缓解，已内置）**
 
@@ -480,8 +503,12 @@ adb shell cmd webviewupdate set-webview-implementation com.google.android.webvie
 全部跳过，不影响别人。实测在 WebView 104 上**恢复了助手正文的渲染**，但图片预览
 仍然不可用——说明还有别的缺口没被覆盖。所以 polyfill 只能算兼容层，不能替代升级内核。
 
+另外 `bridge/diag.js` 会在 UA 里的 Chromium 低于 120 时，在页面顶部插一条可关闭的提示，
+写明检测到的版本和该怎么做，并把版本记进诊断日志——避免下一个用户只看到"App 坏了"。
+
 ### 给上游的建议
 
-README 里应明确写出「WebView ≥ 105」的要求，并在客户端启动时检测 UA 里的
+README 里应明确写出「**WebView ≥ 120**」的要求，并在客户端启动时检测 UA 里的
 Chromium 版本，低于阈值直接给一条可读的提示，而不是让界面静默缺块。
+
 
