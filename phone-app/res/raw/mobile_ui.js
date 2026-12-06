@@ -285,6 +285,12 @@
   let dispatchingRecovery = false;
   let recoveryDispatched=false;
   let httpProblem="";
+  // A single 5xx on a feature endpoint (a stale present.open, a preview, an
+  // attachment) is not the workbench being down: DSH answers those with 500 when
+  // the referenced artifact is gone, and the client keeps retrying them, so the
+  // status would latch on "电脑工作台服务异常" while everything streams fine.
+  let serverStreak = 0;
+  const featureEndpoint = /^\/api\/(?:present|preview|attachment|deliverable|asset|thumbnail)/i;
   // Declared with the rest of the state: reconnectWorkbench() consults it and
   // must not hit a temporal dead zone if the shell polls very early.
   let latestSocket;
@@ -322,11 +328,27 @@
       // A server response proves transport reachability. Authentication,
       // throttling and application errors must not tear down a healthy stream.
       reachable=true;
-      httpProblem=status===401||status===403?'auth':status===429?'limited':status>=500?'server':'';
+      if (status === 401 || status === 403) {
+        httpProblem = 'auth';
+        serverStreak = 0;
+      } else if (status === 429) {
+        httpProblem = 'limited';
+        serverStreak = 0;
+      } else if (status >= 500) {
+        // Feature endpoints are allowed to fail on their own; core API failures
+        // only count once they repeat, so one hiccup does not flip the status.
+        if (featureEndpoint.test(url.pathname)) return;
+        serverStreak += 1;
+        httpProblem = serverStreak >= 2 ? 'server' : '';
+      } else {
+        httpProblem = '';
+        serverStreak = 0;
+      }
       return;
     }
     if (ok) {
       httpProblem='';
+      serverStreak = 0;
       lastApiSuccessAt = now();
       reachable = true;
       if (!connectionRetryButton()) recovered();

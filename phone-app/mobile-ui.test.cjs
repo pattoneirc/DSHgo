@@ -376,12 +376,25 @@ test('mobile drawer layout, interaction and injection regressions', {timeout: 30
   await t.test('HTTP application errors never synthesize offline events',async()=>{
     await evaluate("fetch('/api/health')");
     const before=await evaluate('window.recoveryOfflineEvents');
-    for(const [status,state]of [[404,'ok'],[401,'auth'],[403,'auth'],[429,'limited'],[500,'server'],[502,'server']]){
+    for(const [status,state]of [[404,'ok'],[401,'auth'],[403,'auth'],[429,'limited'],[500,'ok'],[502,'ok']]){
       await evaluate(`window.__dshTransportResult('/api/synthetic-error',false,${status})`);
       assert.equal(await tick(),state);
       assert.equal(await evaluate('window.recoveryOfflineEvents'),before);
       await evaluate("fetch('/api/health')");
     }
+    // A 5xx only becomes a server fault once it repeats...
+    await evaluate("window.__dshTransportResult('/api/synthetic-error',false,500)");
+    await evaluate("window.__dshTransportResult('/api/synthetic-error',false,500)");
+    assert.equal(await tick(),'server');
+    assert.equal(await evaluate('window.recoveryOfflineEvents'),before);
+    await evaluate("fetch('/api/health')");
+    // ...and a stale feature endpoint (DSH answers 500 for a gone artifact) never does.
+    for(let i=0;i<3;i++){
+      await evaluate("window.__dshTransportResult('/api/present.open?sessionId=s&seq=1&index=0',false,500)");
+    }
+    assert.equal(await tick(),'ok');
+    assert.equal(await evaluate('window.recoveryOfflineEvents'),before);
+    await evaluate("fetch('/api/health')");
   });
   await t.test('early WebView compatibility preserves promise subclasses, abort reason and listener cleanup',async()=>{
     const script=fs.readFileSync(path.join(__dirname,'../pc-plugin/bridge/transport.js'),'utf8').split('/* Runs before DSH boot.')[0];

@@ -140,7 +140,7 @@ public class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
         ThemePalette.applySystemBars(getWindow(), BG, BAR);
         currentUrl = Prefs.effectiveUrl(this);
-        Tunnel.get(this).ensureEngine();
+        if (!externalTunnel()) Tunnel.get(this).ensureEngine();
         LocalForwarder.start(Prefs.hostOf(currentUrl)); // loopback services ready as early as possible
         registerNetworkWatch();
         final boolean instant = savedInstanceState != null; // recreate() after theme change
@@ -585,6 +585,26 @@ public class MainActivity extends Activity {
     private View sidebarBtn;
     private View globeBtn;
 
+    /**
+     * External mode: the user's own VPN client (flclash with a Tailscale node,
+     * the official Tailscale app, …) owns the single Android VPN slot, so the
+     * built-in engine must stay out of the way — no login, no VpnService, no
+     * peer discovery. The workbench URL has to be set by hand.
+     */
+    private boolean externalTunnel() {
+        return "external".equals(Prefs.get(this).getString(Prefs.TUNNEL_MODE, "builtin"));
+    }
+
+    /** Stop only the built-in VPN service; the loopback forwarder keeps running. */
+    private void stopBuiltinTunnel() {
+        try {
+            Intent i = new Intent(this, TailscaleVpnService.class)
+                .setAction(TailscaleVpnService.ACTION_STOP);
+            startService(i);
+        } catch (Exception ignored) {}
+        serviceStartRequested = false;
+    }
+
     /** Site mini-window is an optional power feature (default off). */
     private void applySiteSwitch() {
         if (globeBtn == null) return;
@@ -603,6 +623,10 @@ public class MainActivity extends Activity {
     }
 
     private void beginLogin() {
+        if (externalTunnel()) {
+            statusSub.setText("外部 VPN 模式：请在系统里登录你的 Tailscale");
+            return;
+        }
         Tunnel.get(this).ensureEngine();
         // Wake the engine's control channel first (official flow: run the
         // service in foreground-only mode during interactive login).
@@ -1063,6 +1087,13 @@ public class MainActivity extends Activity {
             removeBoot();
         }
         final Tunnel tunnel = Tunnel.get(this);
+        final boolean external = externalTunnel();
+        if (external) {
+            // The user's VPN owns the tunnel; release ours so the two never fight
+            // over Android's single VPN slot, and drop any login page.
+            if (serviceStartRequested) stopBuiltinTunnel();
+            if (loginLayer.getVisibility() == View.VISIBLE) hideLogin();
+        } else {
 
         // login page open: wait until the engine reports a logged-in profile
         if (loginLayer.getVisibility() == View.VISIBLE) {
@@ -1146,12 +1177,26 @@ public class MainActivity extends Activity {
             return;
         }
 
+        }
+
+        final String targetUrl = Prefs.effectiveUrl(this);
+        if (external && (targetUrl == null || targetUrl.isEmpty())) {
+            state = ST_CONNECTING;
+            statusTitle.setText("外部 VPN 模式");
+            statusSub.setText("请到设置 → 目标服务器 填写工作台地址");
+            subtitleView.setText("未配置目标");
+            overlay.setVisibility(View.VISIBLE);
+            actionBtn.setVisibility(View.GONE);
+            setDot(0xFFF5C542);
+            return;
+        }
+
         // tunnel is up: local services (inspector/file channel) get a loopback
         // forwarder so the page's ws://127.0.0.1:9230 works unchanged
-        LocalForwarder.start(Prefs.hostOf(Prefs.effectiveUrl(this)));
+        LocalForwarder.start(Prefs.hostOf(targetUrl));
 
         // tunnel is up: make sure we know the workbench endpoint
-        if (Prefs.get(this, Prefs.AUTO_DISCOVER, true)
+        if (!external && Prefs.get(this, Prefs.AUTO_DISCOVER, true)
             && Prefs.get(this).getString(Prefs.DISCOVERED_URL, "").isEmpty()
             && Prefs.get(this).getString(Prefs.TARGET_MODE, "auto").equals("auto")) {
             if (!discoveryRunning && System.currentTimeMillis() - lastDiscoveryFail > 8000) {

@@ -24,6 +24,7 @@ public final class Prefs {
     public static final String SITES = "sites_json";        // [{name,url}...] multi-site aggregation
     public static final String ACTIVE_SITE = "active_site"; // index into sites; 0 = DSH workbench
     public static final String SITE_POPUP = "site_popup";   // site mini-window switch (off by default)
+    public static final String TUNNEL_MODE = "tunnel_mode";  // builtin | external (user's own VPN)
 
     // Empty by default: rely on 万能抓取 (auto-discovery) after login, or set
     // your own workbench URL in 设置 → 目标服务器.

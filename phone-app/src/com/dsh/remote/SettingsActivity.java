@@ -101,6 +101,9 @@ public class SettingsActivity extends Activity {
         });
         switchRow(content, "站点小窗", "顶栏地球图标：弹窗查看本地页面/监控面板（默认关闭）",
             Prefs.get(this, Prefs.SITE_POPUP, false), Prefs.SITE_POPUP);
+        tapRow(content, "Tailscale 隧道", tunnelModeSummary(), new View.OnClickListener() {
+            @Override public void onClick(View v) { editTunnelMode(); }
+        });
         switchRow(content, "启动时自动加载", "打开 App 后自动连接并载入工作台",
             Prefs.get(this, Prefs.AUTO_LOAD, true), Prefs.AUTO_LOAD);
         tapRow(content, "连接诊断", "检测隧道、目标可达性与延迟", new View.OnClickListener() {
@@ -548,6 +551,40 @@ public class SettingsActivity extends Activity {
     private String sitesSummary() {
         int n = Prefs.getSites(this).length();
         return n == 0 ? "添加本地/远程网站（本地页面等），顶栏地球图标弹窗打开" : "已添加 " + n + " 个站点";
+    }
+
+    private boolean externalTunnel() {
+        return "external".equals(Prefs.get(this).getString(Prefs.TUNNEL_MODE, "builtin"));
+    }
+
+    private String tunnelModeSummary() {
+        return externalTunnel()
+            ? "外部：用系统里已连好的 VPN（如 flclash 的 Tailscale）"
+            : "内置：App 自己登录 Tailscale 并建立隧道";
+    }
+
+    private void editTunnelMode() {
+        final String[] labels = {
+            "内置隧道（App 内登录 Tailscale）",
+            "外部 VPN（用 flclash 等已连好的 Tailscale）"
+        };
+        final String[] values = { "builtin", "external" };
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Tailscale 隧道")
+            .setSingleChoiceItems(labels, externalTunnel() ? 1 : 0,
+                new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        Prefs.get(SettingsActivity.this).edit()
+                            .putString(Prefs.TUNNEL_MODE, values[which]).apply();
+                        d.dismiss();
+                        recreate();
+                        toast(which == 1
+                            ? "已切到外部 VPN：保持系统里的 Tailscale 连接即可"
+                            : "已切回内置隧道：需要重新登录 Tailscale");
+                    }
+                })
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     private void siteManager() {
