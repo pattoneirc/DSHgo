@@ -24,6 +24,20 @@ const zlib = require('zlib');
 const { pipeline, Transform } = require('stream');
 const { execFile } = require('child_process');
 
+// The plugin passes its pid as DSH_PHONE_PARENT_PID. If that host is gone we
+// must not linger: an orphaned bridge keeps answering on the port, and when it
+// was started from the installed DSH executable it also locks the installation
+// directory against the DSH updater. Only armed when the parent asks for it,
+// so starting the bridge by hand still works.
+const PARENT_PID = Number(process.env.DSH_PHONE_PARENT_PID) || 0;
+if (PARENT_PID > 0) {
+  const parentAlive = () => {
+    try { process.kill(PARENT_PID, 0); return true; }
+    catch (e) { return !!(e && e.code === 'EPERM'); }
+  };
+  setInterval(() => { if (!parentAlive()) process.exit(0); }, 1000).unref();
+}
+
 // A proxy must never die: log and keep serving.
 process.on('uncaughtException', (e) => console.error('uncaught:', e && e.message));
 process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message));

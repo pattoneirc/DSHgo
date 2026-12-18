@@ -29,14 +29,14 @@
 // Env overrides (used by tests, always win over config):
 //   DSH_PHONE_BRIDGE_PORT / DSH_PHONE_CLI_PORT / DSH_PHONE_NO_SERVE
 //   DSH_PHONE_NO_TRANSPORT=1 disables the HTML transport injection
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { openSync, closeSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import net from "node:net";
 import os from "node:os";
 
-import {resolveDshBin,serveRetryDelay} from "./runtime.js";
+import {resolveDshBin,resolveNodeBin,serveRetryDelay} from "./runtime.js";
 
 export const name = "phone-remote";
 
@@ -118,14 +118,21 @@ export function apply(ctx, config = {}) {
       // The bridge discovers the app's web port by itself at startup (cookie
       // probe across the process's listeners — it may host several roots).
       const fd = openSync(logFile("dsh-phone-remote.log"), "a"); // sync fd: spawn needs it now
+      // Run the bridge on the user-home Node runtime, NOT process.execPath: the
+      // latter is the installed DeepSeek Harness.exe inside the DSH host, and a
+      // surviving child running that image blocks the DSH updater from
+      // replacing the installation directory (Windows error 5, access denied).
+      const nodeBin = resolveNodeBin();
       // hand the resolved ports to the bridge through its env knobs
-      const child = spawn(process.execPath, [script], {
+      const child = spawn(nodeBin, [script], {
         stdio: ["ignore", fd, fd],
         windowsHide: true,
         env: {
           ...process.env,
           DSH_PHONE_PORT: String(cfg.bridgePort),
           DSH_PHONE_CLI_PORT: String(cfg.cliPort),
+          // the bridge exits on its own if this host disappears
+          DSH_PHONE_PARENT_PID: String(process.pid),
           ...(cfg.injectTransport ? {} : { DSH_PHONE_NO_TRANSPORT: "1" }),
           ...(process.env.DSH_PHONE_CLI_LOG ? { DSH_PHONE_CLI_LOG: process.env.DSH_PHONE_CLI_LOG } : {}),
         },
@@ -149,10 +156,14 @@ export function apply(ctx, config = {}) {
       const minterLog = process.env.DSH_PHONE_CLI_LOG || logFile("dsh-web-serve.log");
       const fd = openSync(minterLog, "w"); // truncate: one live token sequence
       const executable=process.platform==='win32'&&/\s/.test(cfg.dshBin)?'"'+cfg.dshBin.replace(/"/g,'')+'"':cfg.dshBin;
-      const child = spawn(executable, args, {
+      // The minter must run the installed exe (it reads app.asar). Put it
+      // behind a guard that runs on the user-home Node runtime and kills the
+      // minter's whole tree as soon as this host is gone, so an orphaned
+      // minter can never keep the DSH installation directory locked.
+      const guard = path.join(pkgDir, "lib", "parent-guard.cjs");
+      const child = spawn(resolveNodeBin(), [guard, String(process.pid), executable, ...args], {
         stdio: ["ignore", fd, fd],
         windowsHide: true,
-        shell: true,
         env: { ...process.env, DSH_PHONE_AS_MINTER: "1" },
       });
       closeSync(fd);
@@ -225,6 +236,28 @@ export function apply(ctx, config = {}) {
     void watch();
     const timer = setInterval(() => void watch(), 30000);
     if (timer.unref) timer.unref();
+    // Last line of defence: a process.exit() path may never run the async
+    // taskkill in disposeAll. Kill whatever we still own synchronously so no
+    // child keeps the installed exe image locked against the DSH updater.
+    let exitHookInstalled = false;
+    const installExitHook = () => {
+      if (exitHookInstalled) return;
+      exitHookInstalled = true;
+      process.on("exit", () => {
+        for (const k of Object.keys(children)) {
+          const c = children[k];
+          if (!c || !c.pid) continue;
+          try {
+            if (process.platform === "win32") {
+              execFileSync("taskkill", ["/PID", String(c.pid), "/T", "/F"], { timeout: 3000, stdio: "ignore" });
+            } else {
+              try { c.kill("SIGTERM"); } catch {}
+            }
+          } catch {}
+        }
+      });
+    };
+    installExitHook();
     if (ctx && typeof ctx.effect === "function") {
       ctx.effect(() => () => { clearInterval(timer); disposeAll(); });
     }

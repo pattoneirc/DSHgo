@@ -1,8 +1,21 @@
-# dsh-phone-remote V1.3.1
+# dsh-phone-remote V1.3.2
 
 DSHgo 的电脑端桥接插件。负责把手机请求交给电脑上运行的 dsh 工作台，维持页面/实时连接、登录转接和本地端口穿透。
 
-适配并实测于 **dsh 0.2.2-rc.5**（CLI `dsh web` 参数、`dsh.bundle.patch` 组合包格式、`DSH_HOME` 解析）。
+适配并实测于 **dsh 0.2.2-rc.5 / 0.3.0-rc.3**（CLI `dsh web` 参数、`dsh.bundle.patch` 组合包格式、`DSH_HOME` 解析）。
+
+## V1.3.2 变更
+
+- **修复插件导致的 DSH 更新失败**（MoveFileExW → Windows error 5 拒绝访问）：
+  插件拉起的 bridge / minter 子进程以前都用 `process.execPath` 启动，在 DSH 宿主里那就是
+  安装目录里的 `DeepSeek Harness.exe`。宿主崩溃或被强杀时 `disposeAll()` 不会执行，子进程
+  变成孤儿继续运行，锁住安装目录，更新器无法把 `dsh.new-…` 改名替换 `dsh`。
+  - bridge 改用**用户目录的 Node 运行时**（`~/.dsh/dsh-runtimes/*/dependencies/node/bin/node.exe`）
+    启动，不再执行安装目录里的 exe；可用 `DSH_PHONE_NODE_BIN` 覆盖，找不到时回退到旧行为
+  - bridge 新增父进程存活检查（`DSH_PHONE_PARENT_PID`，宿主消失后约 1 秒内自行退出）
+  - minter 必须运行安装目录的 exe（要读 `app.asar`），因此外面套一层用用户目录 Node 跑的
+    `lib/parent-guard.cjs`：宿主一旦消失，0.5 秒内 `taskkill /T` 掉整棵 minter 进程树
+  - 插件宿主补了 `process.on('exit')` 的同步 taskkill 兜底
 
 ## V1.3.1 变更
 

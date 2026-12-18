@@ -1,5 +1,19 @@
 # 更新日志
 
+## V1.3.2 — 插件不再阻断 DSH 更新
+
+- **修复 DSHgo 插件导致 DSH 更新失败**。更新器的 `installer-logs/directory-failure-*.log` 显示
+  `MoveFileExW` 把 `D:\software\dsh.new-{GUID}` 改名到 `D:\software\dsh` 时被拒（Windows error 5）。
+  原因是插件用 `process.execPath` 拉起 bridge、用 `dsh.cmd` 拉起 minter，两者都是安装目录里的
+  `DeepSeek Harness.exe`；宿主崩溃/被强杀时 cordis 的 `ctx.effect` 清理不会运行，子进程孤儿化后
+  一直占着这个 exe 映像，Windows 不允许替换安装目录。现场就有一个 12-16 23:00 创建、父进程已退出的
+  minter（8090 端口）仍在运行。
+- bridge 改用用户目录的 Node 运行时启动（`resolveNodeBin()`，可用 `DSH_PHONE_NODE_BIN` 覆盖），
+  并增加父进程存活自检（`DSH_PHONE_PARENT_PID`，父进程消失约 1 秒内退出）。
+- minter 外包一层 `lib/parent-guard.cjs`（用用户目录 Node 运行的守护进程）：宿主消失 0.5 秒内
+  `taskkill /T /F` 掉整棵 minter 进程树。插件宿主另加 `process.on('exit')` 同步 taskkill 兜底。
+- 电脑端插件版本升至 **1.3.2**；pc-plugin 测试 36/36 通过。
+
 ## V1.3.1 — 本地修复（基于 V1.3，未发布）
 
 - 修复 #12：桥接不再对无法携带 cookie 的请求回 303。沙箱 iframe 是不可变的 opaque origin，
