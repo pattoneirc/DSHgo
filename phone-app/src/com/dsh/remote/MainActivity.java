@@ -765,10 +765,11 @@ public class MainActivity extends Activity {
 
     /** Stop only the built-in VPN service; the loopback forwarder keeps running. */
     private void stopBuiltinTunnel() {
+        // stopService, not ACTION_STOP: starting the service (which is what sending
+        // an intent does) would run its onCreate -> ensureEngine() and make the
+        // engine fight the user's VPN for the only slot.
         try {
-            Intent i = new Intent(this, TailscaleVpnService.class)
-                .setAction(TailscaleVpnService.ACTION_STOP);
-            startService(i);
+            stopService(new Intent(this, TailscaleVpnService.class));
         } catch (Exception ignored) {}
         serviceStartRequested = false;
     }
@@ -820,6 +821,11 @@ public class MainActivity extends Activity {
     }
 
     private void requestVpn() {
+        if (externalTunnel()) {
+            // prepare() would revoke the VPN the user's client is holding.
+            statusSub.setText("外部 VPN 模式：不需要本 App 的 VPN 权限");
+            return;
+        }
         try {
             Intent i = VpnService.prepare(this);
             if (i != null) {

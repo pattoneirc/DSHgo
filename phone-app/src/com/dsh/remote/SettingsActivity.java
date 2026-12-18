@@ -495,19 +495,29 @@ public class SettingsActivity extends Activity {
     }
 
     private String tunnelSummary() {
+        // Never call VpnService.prepare() here: prepare() revokes whatever VPN is
+        // currently running, so merely opening Settings used to kill the user's own
+        // client (flclash) in external mode.
+        if (externalTunnel()) return "外部 VPN 模式：隧道由你自己的客户端提供";
         try {
             Tunnel t = Tunnel.get(this);
             if (!t.isEngineUp()) return "内核启动中…";
             if (!t.isLoggedIn()) return "未登录（点按登录）";
-            boolean vpnReady = android.net.VpnService.prepare(this) == null;
-            return t.isRunning() ? "已连接 · 隧道运行中"
-                : (vpnReady ? "已登录 · 隧道未运行" : "已登录 · 待授权");
+            return t.isRunning() ? "已连接 · 隧道运行中" : "已登录 · 隧道未运行";
         } catch (Exception e) {
             return "状态未知";
         }
     }
 
     private void tunnelDialog() {
+        if (externalTunnel()) {
+            dialog("外部 VPN 模式", textBlock(
+                    "当前由你自己的 VPN 客户端（flclash 等）提供隧道，本 App 不再登录 Tailscale、"
+                    + "也不再建立隧道。\n\n要在本 App 内登录，请先在「Tailscale 隧道」里切回「内置」。"))
+                .setPositiveButton("知道了", null)
+                .show();
+            return;
+        }
         final Tunnel t = Tunnel.get(this);
         final boolean loggedIn = t.isLoggedIn();
         dialog("内置隧道", textBlock(loggedIn
